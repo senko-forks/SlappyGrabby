@@ -24,6 +24,11 @@ public sealed partial class Plugin {
                 (FontAwesomeIcon.Link, "Leashes", T.Teal, config.StatLeashesClipped, "clipped on", config.StatTimesLeashed, "times leashed"),
                 (FontAwesomeIcon.Heart, "Kisses", T.Teal, config.StatKissesGiven, "given", config.StatKissesTaken, "received"),
                 (FontAwesomeIcon.Fire, "Impacts", T.Amber, config.StatImpactsGiven, "given", config.StatImpactsTaken, "taken"),
+                (FontAwesomeIcon.Kiss, "Sucks", T.Amber, config.StatSucksGiven, "given", config.StatSucksTaken, "taken"),
+                (FontAwesomeIcon.Tshirt, "Undressed", T.Coral, config.StatUndressed, "times", -1, string.Empty),
+                (FontAwesomeIcon.FistRaised, "Fights", T.Teal, config.StatKills, "kills", config.StatDeaths, "deaths"),
+                (FontAwesomeIcon.Users, "Hugs", T.Coral, config.StatHugsGiven, "given", config.StatHugsTaken, "received"),
+                (FontAwesomeIcon.HandRock, "Strokes", T.Amber, config.StatStrokesGiven, "given", config.StatStrokesTaken, "received"),
             };
             var width = 380 * s;
             var height = 58 * s;
@@ -49,21 +54,6 @@ public sealed partial class Plugin {
                 ImGui.Dummy(new Vector2(1, 2 * s));
             }
             ImGui.TextColored(T.Muted, "Counted on your own game only - never sent anywhere.");
-            // (asked first: one stray click lost them all)
-            ImGui.SameLine(width - ImGui.CalcTextSize("Reset").X - ImGui.GetStyle().FramePadding.X * 2 + ImGui.GetStyle().WindowPadding.X);
-            if(ImGui.SmallButton("Reset##stats")) ImGui.OpenPopup("##statsreset");
-            if(ImGui.BeginPopup("##statsreset")) {
-                ImGui.TextUnformatted("Reset all your stats to 0? This can't be undone.");
-                ImGui.Spacing();
-                if(ImGui.Button("Reset##statsyes", new Vector2(90 * s, 0))) {
-                    config.StatSlapsGiven = config.StatSlapsTaken = config.StatHandsHeld = config.StatLeashesClipped = config.StatTimesLeashed = config.StatKissesGiven = config.StatKissesTaken = config.StatImpactsGiven = config.StatImpactsTaken = 0;
-                    plugin.Save();
-                    ImGui.CloseCurrentPopup();
-                }
-                ImGui.SameLine();
-                if(ImGui.Button("Cancel##statsno", new Vector2(90 * s, 0))) ImGui.CloseCurrentPopup();
-                ImGui.EndPopup();
-            }
         }
     }
 }
