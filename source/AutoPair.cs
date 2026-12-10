@@ -19,9 +19,9 @@ public sealed partial class Plugin {
     private static readonly (string Name, string Gate)[] SyncPlugins = {
         ("Lightless", "LightlessSync.GetHandledAddresses"),
         ("Snowcloak", "Snowcloak.GetHandledAddresses"),
-        ("PlayerSync", "MareSynchronos.GetHandledAddresses"),
+        ("LoporritSync", "LoporritSync.GetHandledAddresses"),
         ("PlayerSync", "MareSempiterne.GetHandledAddresses"),
-        ("PlayerSync", "PlayerSync.GetHandledAddresses"),
+        ("KittenSync", "KittenSync.GetHandledAddresses"),
     };
 
     private readonly HashSet<nint> autoHandled = new();          // the characters around you some sync plugin syncs
