@@ -34,7 +34,7 @@ public sealed partial class Plugin {
     private nint emoteNamesOf;
     private string[] emoteNames = Array.Empty<string>();
 
-    private string EmoteRecordFile => Path.Combine(Interface.GetPluginConfigDirectory(), "emote_limits.json");
+    private string EmoteRecordFile => Path.Combine(Plugin.ConfigDirectory, "emote_limits.json");
 
     internal void EmoteRecordCommand() {
         if(!emoteRecording) {

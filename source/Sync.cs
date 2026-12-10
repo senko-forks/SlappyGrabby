@@ -133,7 +133,7 @@ public sealed partial class Plugin {
 
     private ulong syncFileFor;
     private string syncFileWritten = string.Empty;
-    private string SyncFileOf(ulong character) => System.IO.Path.Combine(Interface.GetPluginConfigDirectory(), "sync", character.ToString() + ".json");
+    private string SyncFileOf(ulong character) => System.IO.Path.Combine(Plugin.ConfigDirectory, "sync", character.ToString() + ".json");
     private static readonly JsonSerializerOptions SyncFileJson = new() { IncludeFields = true };
 
     private CharacterSync? ReadSyncFile(ulong character) {

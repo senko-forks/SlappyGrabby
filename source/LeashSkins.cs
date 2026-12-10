@@ -41,7 +41,7 @@ public sealed partial class Plugin {
     private string WriteSkinMaterial(string id) {
         var version = skinVersions.TryGetValue(id, out var v) ? v + 1 : 1;
         skinVersions[id] = version;
-        var folder = Path.Combine(Interface.GetPluginConfigDirectory(), "leash");
+        var folder = Path.Combine(Plugin.ConfigDirectory, "leash");
         Directory.CreateDirectory(folder);
         var name = id.Replace('|', '_').Replace('/', '_');
         foreach(var old in Directory.GetFiles(folder, $"skin_{name}_*.mtrl")) try { File.Delete(old); } catch(Exception) { }

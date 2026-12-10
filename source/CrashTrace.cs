@@ -27,7 +27,7 @@ public sealed partial class Plugin {
             text.Append("==== ").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff")).Append("  ")
                 .Append(e.Exception.GetType().Name).Append(": ").Append(e.Exception.Message).AppendLine();
             text.AppendLine(new System.Diagnostics.StackTrace(1, false).ToString());
-            var path = Path.Combine(Interface.GetPluginConfigDirectory(), "crash_trace.txt");
+            var path = Path.Combine(Plugin.ConfigDirectory, "crash_trace.txt");
             if(File.Exists(path) && new FileInfo(path).Length > 512 * 1024) File.Delete(path);   // (kept small: started over)
             File.AppendAllText(path, text.ToString());
         } catch(Exception) {

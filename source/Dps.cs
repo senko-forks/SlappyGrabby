@@ -1002,7 +1002,7 @@ public sealed partial class Plugin {
         var text = dpsLog.ToString();
         dpsLog = null;
         try {
-            var path = System.IO.Path.Combine(Interface.GetPluginConfigDirectory(), "dps_log.txt");
+            var path = System.IO.Path.Combine(Plugin.ConfigDirectory, "dps_log.txt");
             System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
             System.IO.File.WriteAllText(path, text);
             ImGui.SetClipboardText(text.Length > 400_000 ? text[..400_000] : text);

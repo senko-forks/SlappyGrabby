@@ -349,6 +349,12 @@ public sealed class Settings : IPluginConfiguration {
 /// </summary>
 public sealed partial class Plugin : IDalamudPlugin {
     [PluginService] public static IDalamudPluginInterface Interface { get; private set; } = null!;
+
+    // the config's own folder / file name - not the plugin's InternalName (the install stays SlappyGrabby)
+    private const string ConfigName = "GrabbySlappy";
+    private static string ConfigRoot => Interface.ConfigFile.DirectoryName!;
+    private static PluginConfigurations Configs => new(ConfigRoot);
+    internal static string ConfigDirectory => Configs.GetDirectory(ConfigName);
     [PluginService] public static ICommandManager Commands { get; private set; } = null!;
     [PluginService] public static IObjectTable Objects { get; private set; } = null!;
     [PluginService] public static IPluginLog RawLog { get; private set; } = null!;
@@ -390,7 +396,7 @@ public sealed partial class Plugin : IDalamudPlugin {
     private string hookProblem = string.Empty;
 
     public Plugin() {
-        config = Interface.GetPluginConfig() as Settings ?? new Settings();
+        config = Configs.LoadForType<Settings>(ConfigName) ?? new Settings();
         // (the leash skins: no glow - any tuned with some had it put to 0, once)
         if(!config.LeashGlowCleared) {
             if(config.LeashSkinLooks != null) foreach(var look in config.LeashSkinLooks.Values) if(look != null) look.Glow = 0;
@@ -846,7 +852,7 @@ public sealed partial class Plugin : IDalamudPlugin {
     }
 
     private void OpenSettings() => settingsWindow.IsOpen = true;
-    internal void Save() { Interface.SavePluginConfig(config); WriteSyncFile(); }
+    internal void Save() { Configs.Save(config, ConfigName, Interface.WorkingPluginId); WriteSyncFile(); }
 
     // (each of the frame's steps on its own: one that fails doesn't stop the ones after it - said once every few
     // seconds, not every frame)

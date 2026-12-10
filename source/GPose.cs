@@ -154,7 +154,7 @@ public sealed partial class Plugin {
     private readonly HashSet<nint> exportAsked = new();
     private string exportSaid = string.Empty;
 
-    private string PosesFolder => System.IO.Path.Combine(Interface.GetPluginConfigDirectory(), "Poses");
+    private string PosesFolder => System.IO.Path.Combine(Plugin.ConfigDirectory, "Poses");
 
     /// <summary>(Render, last.) Exports asked for: written out now.</summary>
     private unsafe void GposeExportFrame() {

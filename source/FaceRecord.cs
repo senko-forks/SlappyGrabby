@@ -20,7 +20,7 @@ public sealed partial class Plugin {
     private readonly HashSet<ushort> faceRecordNamed = new();
     private const long FaceRecordMostBytes = 300L * 1024 * 1024;
 
-    private string FaceRecordFile => Path.Combine(Interface.GetPluginConfigDirectory(), "face_record.jsonl");
+    private string FaceRecordFile => Path.Combine(Plugin.ConfigDirectory, "face_record.jsonl");
 
     internal void FaceRecordCommand() {
         if(faceRecord == null) {
