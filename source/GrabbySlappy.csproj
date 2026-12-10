@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Project Sdk="Microsoft.NET.Sdk">
 	<PropertyGroup>
-		<AssemblyName>GrabbySlappy</AssemblyName>
+		<AssemblyName>SlappyGrabby</AssemblyName>
 		<Authors>CandyApple</Authors>
 		<Product>Slappy &amp; Grabby</Product>
 		<Title>Slappy &amp; Grabby</Title>
@@ -17,7 +17,7 @@
 		<CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
 		<AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
 		<!-- (public builds: no local folder paths or source links baked into the dll / pdb) -->
-		<PathMap>$(MSBuildProjectDirectory)=GrabbySlappy</PathMap>
+		<PathMap>$(MSBuildProjectDirectory)=SlappyGrabby</PathMap>
 		<Deterministic>true</Deterministic>
 		<EnableSourceLink>false</EnableSourceLink>
 		<EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
