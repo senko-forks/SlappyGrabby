@@ -127,8 +127,9 @@ public sealed class Settings : IPluginConfiguration {
     public int LeftHandKey = 0x01, RightHandKey = 0x02;   // which button is which hand's (grab / slap): the left and the right mouse button, unless changed
     public bool HideLockNote, HideMirrorNote;   // the "Hands locked" / "up / down mirrored" note at the top left: not shown
     public int CarryKey, LeashKey;              // pressed: /slappy carry on your target - the leash menu (0 = not set)
-    public float[] DangleStrength = { 0.5f, 0.6f, 1f, 1f, 1f, 0.7f };   // ...how limp each one is (arms, legs, head, torso, hips, penis: 0 to 1)
-    public int DangleParts;                     // loose limbs on yourself (/slappy dangle): arms 1, legs 2, head 4, torso 8, hips 16, penis 32
+    public float[] DangleStrength = { 0.5f, 0.6f, 1f, 1f, 1f, 0.7f, 0.7f, 0.6f, 0.6f, 0.5f, 0.8f };   // ...how limp each one is (arms, legs, -, torso, hips, penis, head, hands, fingers, feet, tail: 0 to 2)
+    public int DangleParts;                     // loose limbs on yourself (/slappy dangle): arms 1, legs 2, torso 8, hips 16, penis 32, head 64, hands 128, fingers 256, feet 512, tail 1024
+    public bool DangleNpcs;                     // ...and on the NPCs near the camera - cutscene actors too
     public int HugKey;                          // press: your arms round your target (/slappy hug) - again: let go. 0 = not set
     public int CrouchKey;                       // held: the mouse wheel takes you down and back up (Crouch.cs). 0 = not set
     public int LipKissKey;                      // held: you kiss your target on the lips (nobody targeted: whoever's nearest) - no click. 0 = not set
@@ -251,6 +252,8 @@ public sealed class Settings : IPluginConfiguration {
     public float ThroatStrength = 1f;     // ...this much (1: as the animation has it)
     public bool MouthDefaults2;
     public bool DpsSectionOpen = true;
+    public bool DpsSettingsOpen = true;         // (the DPS window's settings: unfolded)
+    public bool DpsAutoOpen = true;             // (a DPS starting opens the DPS window)
     public bool TogetherOpen = true, FunOpen = true;   // the main window's Together / Fun cards: unfolded (all folded: the compact window)
     public bool CompactBottom;                  // the compact DPS row's TOP / BOT: theirs into yours (bot) - or yours into theirs          // the main window's DPS section: unfolded (kept as last left)
     public Dictionary<string, float> WindowZooms = new();   // per window: how much bigger it was made (ZoomWindow.cs)
@@ -270,6 +273,10 @@ public sealed class Settings : IPluginConfiguration {
     public float BjGagVolume = 1f;              // ...and the gags this loud
     public float BellyDepthFrom = 0.02f;        // DPS belly: starts to swell with this much of the shaft in (m)...
     public float BellyDepthTo = 0.15f;          // ...and is all the way out with this much
+    public bool DpsDefaults4;                   // (the spots and the test prop's places as they now come: put in once)
+    public float[]? DpsPropOffsets;
+    public float DpsToySpeed = 80f, DpsToySize = 1f;   // the test toy: strokes a minute, its size
+    public int DpsToyHole = -1;                 // ...the spot it goes into (-1: each in turn)              // the DPS test prop: each spot's own offset - pussy, butthole, mouth x (right, up, forward m; tilt, turn, roll deg)
     public float[] JiggleStrength = { 1f, 1f, 1f, 3f };      // ...and how strong (1: as it comes)
     public bool DpsShowSpots = true;            // your spots shown on you - while their settings are open in the DPS tab
     public DpsHole[]? DpsHoles;                 // your three spots: pussy, butthole, mouth (Dps.cs)
@@ -431,6 +438,13 @@ public sealed partial class Plugin : IDalamudPlugin {
                 if(spots[1] is { } b && MathF.Abs(b.MidAlong - 0.05f) < 0.001f && MathF.Abs(b.Mid.Z - 0.031f) < 0.0005f && b.StartBy == default) spots[1] = DpsDefault(1);
             }
             config.DpsDefaults3 = true;
+        }
+        // (the spots as they now come - and the test prop's offsets back to 0: where it sat is now where it comes - once)
+        if(!config.DpsDefaults4) {
+            config.DpsHoles = new DpsHole[] { DpsDefault(0), DpsDefault(1), DpsDefault(2) };
+            config.DpsPropOffsets = null;
+            config.DpsDefaults4 = true;
+            config.DpsStartNudge = true;
         }
         if(!config.DpsStartNudge) {
             if(config.DpsHoles != null) foreach(var h in config.DpsHoles) if(h != null) { h.Tilt = 0; h.Turn = 0; }
@@ -751,6 +765,12 @@ public sealed partial class Plugin : IDalamudPlugin {
                     Save();
                     Chat.Print($"[Slappy & Grabby] debug logging {(config.DebugLog ? "on - /slappy debug again to turn it off" : "off")}");
                 }
+                else if(arg.Equals("on", StringComparison.OrdinalIgnoreCase) || arg.Equals("off", StringComparison.OrdinalIgnoreCase) || arg.Equals("toggle", StringComparison.OrdinalIgnoreCase)) {
+                    // (the whole plugin on or off - as the switch in its window)
+                    var on = arg.Equals("toggle", StringComparison.OrdinalIgnoreCase) ? !config.Enabled : arg.Equals("on", StringComparison.OrdinalIgnoreCase);
+                    if(config.Enabled != on) { config.Enabled = on; Save(); }
+                    Chat.Print($"[Slappy & Grabby] {(on ? "on" : "off - /slappy on to turn it back on")}");
+                }
                 else if(arg.Equals("dev", StringComparison.OrdinalIgnoreCase)) { if(IsDev()) devWindow.Toggle(); }
                 else if(arg.StartsWith("devkey ", StringComparison.OrdinalIgnoreCase)) {
                     config.DevKey = arg[7..].Trim();
@@ -796,9 +816,9 @@ public sealed partial class Plugin : IDalamudPlugin {
                 else if(arg.Equals("settings", StringComparison.OrdinalIgnoreCase) || arg.Equals("config", StringComparison.OrdinalIgnoreCase)) optionsWindow.ShowGeneral();
                 else if(arg.Equals("intro", StringComparison.OrdinalIgnoreCase) || arg.Equals("introduction", StringComparison.OrdinalIgnoreCase)) introWindow.IsOpen = true;
                 else if(arg.Length == 0) settingsWindow.Toggle();
-                else Chat.Print("[Slappy & Grabby] /slappy - settings. /slappy leash [type] - a leash in your hands. /slappy leashes - who's on them. /slappy phone - the phone. /slappy cpose - the leash pose, or (holding hands / carrying) the next way of it. /slappy carry - pick your target up (a pair, or an NPC; up to 4), on them again: put down. /slappy carries - who you carry. /slappy kiss target - a short kiss on your target (a pair is asked first). /slappy hug - your arms round your target (again: let go). /slappy sync (or animsync) - everyone in a DPS around you: their animations started over together. /slappy intro - the introduction again. /slappy gpose - the GPose window (your GPose target grabs and kisses; export the pose for Brio). /slappy handhold (or hold) - as the hold hands key on toggle: your target's hand taken, again on them: let go. /slappy yank - yank your leash. /slappy stop (or letgo) - let go of everything. /slappy unleash - slip off a pair's leash. /slappy redress - back on, what the undress key took off. /slappy dangle - loose limbs on yourself. /slappy dress target - asks your target (a pair) to get dressed again. /slappy top <pussy | butthole | mouth> - DPS: yours into your target's (a pair); /slappy bot <...> - theirs into yours. /slappy dps - its settings (and, in GPose, who gives and receives). /slappy fight - invites your target (a pair) to a fight; /slappy fight leave - out of it. /slappy debug - logging for a bug report.");
+                else Chat.Print("[Slappy & Grabby] /slappy - settings. /slappy leash [type] - a leash in your hands. /slappy leashes - who's on them. /slappy phone - the phone. /slappy cpose - the leash pose, or (holding hands / carrying) the next way of it. /slappy carry - pick your target up (a pair, or an NPC; up to 4), on them again: put down. /slappy carries - who you carry. /slappy kiss target - a short kiss on your target (a pair is asked first). /slappy hug - your arms round your target (again: let go). /slappy sync (or animsync) - everyone in a DPS around you: their animations started over together. /slappy intro - the introduction again. /slappy gpose - the GPose window (your GPose target grabs and kisses; export the pose for Brio). /slappy handhold (or hold) - as the hold hands key on toggle: your target's hand taken, again on them: let go. /slappy yank - yank your leash. /slappy stop (or letgo) - let go of everything. /slappy unleash - slip off a pair's leash. /slappy redress - back on, what the undress key took off. /slappy dangle - loose limbs on yourself. /slappy dress target - asks your target (a pair) to get dressed again. /slappy top <pussy | butthole | mouth> - DPS: yours into your target's (a pair); /slappy bot <...> - theirs into yours. /slappy dps - its settings (and, in GPose, who gives and receives). /slappy fight - invites your target (a pair) to a fight; /slappy fight leave - out of it. /slappy on / off / toggle - the whole plugin on or off. /slappy debug - logging for a bug report.");
             }) {
-                HelpMessage = "Open Slappy & Grabby settings. /slappy stop (or letgo): let go of everything. /slappy unleash: slip off a pair's leash.",
+                HelpMessage = "Open Slappy & Grabby settings. /slappy on | off: the whole plugin. /slappy stop (or letgo): let go of everything. /slappy unleash: slip off a pair's leash.",
                 ShowInHelp = name == CommandNames[0],
             });
         try {

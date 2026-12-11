@@ -88,7 +88,7 @@ public sealed partial class Plugin {
         0 => new DpsHole { Set = true, At = new(0.18637f, -0.0107f, 0.00021f), Way = new(-0.99694f, 0.03958f, -0.06738f), StartBy = new(0f, 0f, -0.025f), MidAlong = 0.13f, Mid = new(0f, 0f, -0.006f) },
         1 => new DpsHole { Set = true, At = new(0.1739f, 0.04225f, -0.00756f), Way = new(-0.63795f, -0.18798f, -0.74678f), StartBy = new(0.007f, 0f, -0.005f), MidAlong = 0.13f, Mid = new(0f, 0f, 0.012f) },
         _ => new DpsHole { Set = true, At = new(0.06193f, 0.01775f, 0.00254f), Way = new(-0.13414f, -0.97653f, -0.16851f), InOut = 0f,
-            Inside = new(0.008f, 0.164f, 0.060f), MidAlong = 0.05f, Mid = new(0f, 0.023f, -0.052f) },
+            StartBy = new(0f, -0.014f, 0f), Inside = new(0.008f, 0.164f, 0.060f), MidAlong = 0.05f, Mid = new(0f, 0.023f, -0.052f) },
     };
 
     /// <summary>One of your spots - as it comes until you've set it up yourself.</summary>
@@ -272,7 +272,7 @@ public sealed partial class Plugin {
         if(who == (Objects.LocalPlayer?.Address ?? 0)) what = $"your own in your {DpsNames[which]}";
         Say(ident.Length == 0 ? $"[Slappy & Grabby] DPS: {what}{(who == testClone ? " (your copy)" : string.Empty)}. /slappy stop ends it."
             : $"[Slappy & Grabby] DPS: {what} - they're asked first, unless they ticked DPS for you. /slappy stop ends it.");
-        dpsWindow.IsOpen = true;
+        if(config.DpsAutoOpen) dpsWindow.IsOpen = true;
     }
 
     /// <summary>A DPS you started (yours into theirs, or theirs into yours as you asked).</summary>
@@ -466,7 +466,7 @@ public sealed partial class Plugin {
         // (one question at a time: hands, the leash, undressing, a fight - then this)
         if(dpsAsking.Length > 0 && handsAsking.Length == 0 && leashAsking.Length == 0 && undressAsking == null && fightAsking.Length == 0) DrawDpsPrompt();
         // (your spots' markers: only while their settings are open in the DPS tab - or one's being clicked)
-        var show = small ? 0 : (config.DpsShowSpots ? dpsShowMask : 0) | (dpsPicking is >= 0 and <= 2 ? 1 << dpsPicking : 0);
+        var show = small ? 0 : dpsShowMask | (dpsPicking is >= 0 and <= 2 ? 1 << dpsPicking : 0);
         dpsShowMask = 0;
         if(show != 0) DrawDpsMarkers(self.Address, show);
     }
