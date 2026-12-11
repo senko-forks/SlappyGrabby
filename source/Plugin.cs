@@ -250,7 +250,9 @@ public sealed class Settings : IPluginConfiguration {
     public bool ThroatOn = true;          // DPS mouth: the throat swells deep down
     public float ThroatStrength = 1f;     // ...this much (1: as the animation has it)
     public bool MouthDefaults2;
-    public bool DpsSectionOpen = true;          // the main window's DPS section: unfolded (kept as last left)
+    public bool DpsSectionOpen = true;
+    public bool TogetherOpen = true, FunOpen = true;   // the main window's Together / Fun cards: unfolded (all folded: the compact window)
+    public bool CompactBottom;                  // the compact DPS row's TOP / BOT: theirs into yours (bot) - or yours into theirs          // the main window's DPS section: unfolded (kept as last left)
     public Dictionary<string, float> WindowZooms = new();   // per window: how much bigger it was made (ZoomWindow.cs)
     public bool DpsDefaults3;                   // (the pussy's and butthole's defaults moved on once)
     public bool DpsStartNudge;                  // (the spots' tilt / turn put back to none once - nudged instead now)                 // (the mouth's defaults moved on to the new ones once)
@@ -313,7 +315,9 @@ public sealed class Settings : IPluginConfiguration {
     public float LeashKeepApart = 0.55f;        // on a leash: how close two leashed ones (or one and you) can stand (m)
     public bool LeashShowSpots;                 // dev: the six spots drawn round you
     public bool LeashPlaceNow;                  // dev: the leashed ones put on their spots at once (standing too)
-    public bool Sounds = true;                  // sounds (the leash's chain and clip...)
+    public bool Sounds = true;                  // (no longer used: each kind of sound has its own switch below)
+    public bool ServerInfoBar;                  // the server info bar (top right): pairs near you - an X while not connected / off
+    public bool SoundLeash = true, SoundSlaps = true, SoundKiss = true, SoundDps = true;   // leash / chain, slaps, kisses, DPS (moans, impacts, sucks, gags)
     public float SoundVolume = 0.75f;              // their loudness (on top of the game's sound effects volume)
     public bool SoundsMutedTabbedOut = true;       // no sounds while the game isn't the window in front
     public float SoundDistance = 15f;              // how far from the camera they're still heard (m, 5-35) - full loudness within a tenth of it
@@ -730,6 +734,7 @@ public sealed partial class Plugin : IDalamudPlugin {
         Interface.UiBuilder.DisableUserUiHide = true;       // and with the game's UI hidden (the grabbing still works then)
         Interface.UiBuilder.Draw += OnDraw;
         Framework.Update += OnFrameworkUpdate;
+        Client.Logout += OnLogout;
         Interface.UiBuilder.OpenMainUi += OpenSettings;
         Interface.UiBuilder.OpenConfigUi += OpenSettings;
         foreach(var name in CommandNames)
@@ -830,6 +835,8 @@ public sealed partial class Plugin : IDalamudPlugin {
         Step(StopCrashTrace);
         Step(() => Interface.UiBuilder.Draw -= OnDraw);
         Step(() => Framework.Update -= OnFrameworkUpdate);
+        Step(() => Client.Logout -= OnLogout);
+        Step(RemoveServerInfoBar);
         Step(() => LockCameraZoom(false));   // (the camera's zoom as it was)
         Step(PutPhoneAway);
         Step(RemovePhoneLight);
@@ -872,6 +879,17 @@ public sealed partial class Plugin : IDalamudPlugin {
         }
     }
 
+    private DateTime offAt;   // (when the plugin was turned off - default while it's on)
+
+    /// <summary>The plugin turned off: everything stops as STOP ALL does - hugs, the phone, a fight too.</summary>
+    private void TurnOffEverything() {
+        LetGoOfEverything("plugin turned off");
+        try { HugRelease(); } catch(Exception) { }
+        if(phoneUp) PutPhoneAway();
+        if(fightOn) FightCommand("leave");
+        Say("[Slappy & Grabby] turned off - everything stopped, sync disconnected.");
+    }
+
     private void OnDraw() {
         Step("frame start", () => {
             PerfFrame();
@@ -884,6 +902,14 @@ public sealed partial class Plugin : IDalamudPlugin {
             if(CapturingKey != 0 && !settingsWindow.IsOpen) CapturingKey = 0;
             MoreArmExamples = config.MoreArmExamples;
         });
+        Step("server info bar", UpdateServerInfoBar);
+        // (the plugin turned off: everything lets go, the pairs told - then sync disconnects and nothing more runs)
+        if(!config.Enabled) {
+            if(offAt == default) { offAt = DateTime.UtcNow; Step("turn off", TurnOffEverything); }
+            if((DateTime.UtcNow - offAt).TotalSeconds < 1.5) Step("sync", UpdateSync);   // (the let go sent first)
+            else if(sync != null) StopSync();
+        } else {
+        offAt = default;
         Step("freeze test", UpdateFreezeTest);
         Step("floor probe", UpdateFloorProbe);
         Step("sync", UpdateSync);
@@ -938,6 +964,7 @@ public sealed partial class Plugin : IDalamudPlugin {
         Step("zoom lock", UpdateZoomLock);
         Step("hand debug", DrawHandDebug);
         Step("draw skin dots", DrawSkin);
+        }
         // (the game's UI hidden: our windows hidden with it - the grabbing on bodies goes on; open again with the UI)
         if(!GameGui.GameUiHidden) windows.Draw();
         devWindows.Draw();
@@ -945,9 +972,33 @@ public sealed partial class Plugin : IDalamudPlugin {
         try { DrawPhoneNotice(); } catch(Exception ex) { Log.Error(ex, "Slappy & Grabby phone notice failed."); phoneNoticeOpen = false; }
     }
 
+    /// <summary>Characters can be posed this frame: logged in, not logging out, not between areas - while the game's
+    /// taking characters away, one remembered from the frame's update can already be gone (reading it crashed the game).</summary>
+    private static bool WorldSteady() =>
+        Client.IsLoggedIn && !Conditions[Dalamud.Game.ClientState.Conditions.ConditionFlag.LoggingOut]
+        && !Conditions[Dalamud.Game.ClientState.Conditions.ConditionFlag.BetweenAreas] && !Conditions[Dalamud.Game.ClientState.Conditions.ConditionFlag.BetweenAreas51];
+
+    /// <summary>Logged out (to the title, a data centre visit...): everything that remembers a character let go of - none of
+    /// them are there any more, and after logging in again an old address could be someone else.</summary>
+    private void OnLogout(int type, int code) {
+        void Try(Action step) { try { step(); } catch(Exception ex) { Log.Warning($"[logout] {ex.Message}"); } }
+        Try(() => LetGoOfEverything("logged out"));
+        Try(HugRelease);
+        Try(() => DpsStop(string.Empty));
+        Try(LetGoAllHeld);
+        Try(() => { for(var s = 0; s < 2; s++) { hands[s] = null; parkedHands[s] = null; preGposeHands[s] = null; } });
+        Try(partners.Clear);
+        Try(gposeHands.Clear);
+        Try(dpsPose.Clear);
+        Try(DropAllRemotes);
+        Try(() => { if(phoneUp) PutPhoneAway(); });
+    }
+
     private nint OnRender(nint a1, nint a2, nint a3, int a4) {
-        try {
+        if(WorldSteady()) try {
             renderFrame++;
+            // (the plugin off: no bones touched - a moment after, once everything's let go)
+            if(config.Enabled || offAt == default || (DateTime.UtcNow - offAt).TotalSeconds < 0.5) {
             EmoteRecordFrame();
             FaceRecordFrame();
             LegTrace("start");
@@ -979,6 +1030,7 @@ public sealed partial class Plugin : IDalamudPlugin {
             HoldFrozenFacing();
             HoldHeldFacing();
             WatchFingers();
+            }
         } catch(Exception ex) {
             Log.Error(ex, "Slappy & Grabby bone update failed; stopping it.");
             hookProblem = "The bone update failed and was switched off - reload the plugin to try again. See /xllog.";
