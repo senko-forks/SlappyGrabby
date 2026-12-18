@@ -18,7 +18,7 @@ public sealed partial class Plugin {
 
     private float heartOpen;                // (the little buttons: 0 in, 1 out)
     private float heartAllOpen; private bool heartAllOver; private double heartAllKeep;   // (Clean all: out beside Clean up while that's hovered)
-    private float heartAimOpen; private bool heartAimOver; private double heartAimKeep;   // (the aimed Cum's button: out beside Cum while that's hovered)
+    private float heartAimOpen; private bool heartAimOver, heartMilkOver; private double heartAimKeep;   // (the aimed Cum's button: out beside Cum while that's hovered)
     private bool heartArmed;                // (the heart's been hovered and the mouse hasn't left round it since: the buttons out)
     private float heartGrow;                // (the heart itself, hovered: 0 - 1)
     private double groupClimaxReadyAt;      // (the group climax again from then)
@@ -166,8 +166,10 @@ public sealed partial class Plugin {
             var filled = Client.IsGPosing ? GposeActorFilled(actor) : holeFilled[0] || holeFilled[1];
             var corners = new[] { new Vector2(-1, -1), new Vector2(1, -1), new Vector2(-1, 1), new Vector2(1, 1) };
             var penis = actor != 0 ? GposeActorHasPenis(actor) : MeHasPenis;
+            var mine = actor == 0 || actor == me;   // (GPose, yourself targeted: yours)
+            var pussy = !penis && (mine ? MeHasPussy : FluidActor(actor) && FingeredInWords(actor));   // (no penis, a pussy: the same button - it squirts)
             for(var b = 0; b < 4; b++) {
-                if(b == 0 && !penis) continue;   // (Cum: only with a penis on - nothing to come out of)
+                if(b == 0 && !penis && !pussy) continue;   // (Cum: only with something to come out of)
                 if(idle && (b == 1 || (b == 3 && !filled))) continue;   // (greyed: Cum and Clean up only - Push out too while full)
                 // (clean up: out by itself while you've cum on you)
                 var open = b == 2 && dirty ? 1f : heartOpen;
@@ -175,7 +177,7 @@ public sealed partial class Plugin {
                 var ease = open * open * (3 - 2 * open);
                 var at = centre + corners[b] * reach / MathF.Sqrt(2f) * ease * 1.25f;
                 var usable = b switch { 2 => dirty, 3 => filled, _ => true };
-                var (name, label) = b switch { 0 => ("cum", "Cum"), 1 => ("settings", "Settings"), 2 => ("clean", "Clean up"), _ => ("push", "Push out") };
+                var (name, label) = b switch { 0 => ("cum", pussy ? "Squirt" : "Cum"), 1 => ("settings", "Settings"), 2 => ("clean", "Clean up"), _ => ("push", "Push out") };
                 ImGui.SetCursorScreenPos(at - new Vector2(small / 2));
                 ImGui.InvisibleButton($"##heartbutton{b}", new Vector2(small));
                 var over = ImGui.IsItemHovered() && ease > 0.8f;
@@ -229,11 +231,39 @@ public sealed partial class Plugin {
                     }
                 }
                 // (Cum, hovered - yours, alone: a second button out beside it - aimed: click it, then where it's to go)
-                if(b == 0) {   // (Aimed cum: yours - or the actor's you control; GPose: whoever you pose as)
-                    if(over || heartAimOver) heartAimKeep = now + 0.45;
+                // (and Shoot milk beside it, with milk on: its own - squirting or cumming doesn't bring milk)
+                var milkSide = mine ? mainConfig.LactateOnClimax && !SelfLalafell : FluidActor(actor) && SettingsFor(actor).LactateOnClimax;   // (yours - or the actor's targeted, by its settings)
+                if(b == 0 && (!pussy || milkSide)) {   // (Aimed cum: yours - or the actor's you control; GPose: whoever you pose as. Squirting: none)
+                    if(over || heartAimOver || heartMilkOver) heartAimKeep = now + 0.45;
                     heartAimOpen += ((now < heartAimKeep && ease > 0.8f ? 1f : 0f) - heartAimOpen) * (1f - MathF.Exp(-dt * 14f));
                     heartAimOver = false;
-                    if(heartAimOpen > 0.03f) {
+                    heartMilkOver = false;
+                    if(heartAimOpen > 0.03f && milkSide) {
+                        var milkEase = heartAimOpen * heartAimOpen * (3 - 2 * heartAimOpen);
+                        var milkSmall = small * 0.82f;
+                        var milkAt = at + (pussy ? new Vector2(small * 1.02f, -small * 0.62f) : new Vector2(small * 0.15f, -small * 1.3f)) * milkEase;
+                        ImGui.SetCursorScreenPos(milkAt - new Vector2(milkSmall / 2));
+                        ImGui.InvisibleButton("##heartbuttonmilk", new Vector2(milkSmall));
+                        heartMilkOver = ImGui.IsItemHovered() && milkEase > 0.8f;
+                        var milkSize = milkSmall * (heartMilkOver ? 1.08f : 1f) * (0.4f + 0.6f * milkEase);
+                        Image(draw, "cum_base", milkAt, milkSize, milkEase);
+                        SettingsWindow.IconText(draw, milkAt, Dalamud.Interface.FontAwesomeIcon.Tint, new Vector4(1f, 1f, 1f, milkEase), 0.95f);
+                        if(heartMilkOver) {
+                            const string milkLabel = "Shoot milk";
+                            var milkText = ImGui.CalcTextSize(milkLabel);
+                            var milkPill = new Vector2(milkText.X + 28f * scale, milkText.Y + 14f * scale);
+                            var milkPillAt = milkAt + new Vector2(0, -(milkSmall / 2 + milkPill.Y / 2 + 2f * scale));
+                            var milkWrap = HeartTexture("pill", milkPill.X).GetWrapOrEmpty();
+                            var over1 = ImGui.GetForegroundDrawList();
+                            over1.AddImage(milkWrap.Handle, milkPillAt - milkPill / 2, milkPillAt + milkPill / 2, Vector2.Zero, Vector2.One, ImGui.GetColorU32(new Vector4(1, 1, 1, 0.9f)));
+                            over1.AddText(milkPillAt - milkText / 2, ImGui.GetColorU32(Vector4.One), milkLabel);
+                        }
+                        if(ImGui.IsItemClicked() && milkEase > 0.8f) {
+                            if(mine) { if(!milkRun.Flowing(now)) MilkStart(); }
+                            else if(!ActorMilkFlowing(actor)) ActorMilkStart(actor);
+                        }
+                    }
+                    if(heartAimOpen > 0.03f && !pussy) {
                         var aimEase = heartAimOpen * heartAimOpen * (3 - 2 * heartAimOpen);
                         var aimSmall = small * 0.82f;
                         var aimAt = at + new Vector2(small * 1.02f, -small * 0.62f) * aimEase;
@@ -327,7 +357,10 @@ public sealed partial class Plugin {
 
     private void HeartButton(int button, nint me, bool inDps, double now) {
         switch(button) {
-            case 0: if(HeartGposeActor() is var actor and not 0 && actor != me) GposeActorClimax(actor, me, now); else SoloClimax(me, now); break;
+            case 0:
+                if(HeartGposeActor() is var actor and not 0 && actor != me) { fromHeartButton = true; try { GposeActorClimax(actor, me, now); } finally { fromHeartButton = false; } }
+                else { fromHeartButton = true; try { SoloClimax(me, now); } finally { fromHeartButton = false; } }
+                break;
             case 1: OpenDps(true); break;
             case 2:
                 if(Client.IsGPosing) CleanUpCum();   // (GPose: every bit of it, everywhere)
@@ -356,6 +389,7 @@ public sealed partial class Plugin {
             if(on == me && !DpsHand(which) && which != DpsTits) taking = true;
         }
         if(taking || FingeredNow(me)) ReceiverClimaxStart();   // (fingered: your body comes - nothing shot)
+        else if(!MeHasPenis) ReceiverClimaxStart();   // (a pussy, nothing in it: your body comes - and squirts)
         if(giving && PenisZone >= 0) ClimaxStart(inside: givingInHole);
         else if((taking && MeHasPenis) || (!giving && !taking)) ClimaxStart();
         for(var i = 0; i < soloBeats.Length; i++) soloBeats[i] = ClimaxPulses[Math.Min(i, ClimaxPulses.Length - 1)];
