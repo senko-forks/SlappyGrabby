@@ -137,7 +137,7 @@ public sealed partial class Plugin {
             paths[LeashModelPath] = file;
             if(type == DroolType) {
                 foreach(var map in DroolMaps) {
-                    var texture = Path.Combine(Interface.GetPluginConfigDirectory(), "leash", map);
+                    var texture = Path.Combine(Plugin.ConfigDirectory, "leash", map);
                     using var data = typeof(Plugin).Assembly.GetManifestResourceStream($"GrabbySlappy.Leash.{map}")
                         ?? throw new FileNotFoundException($"{map} missing from the plugin");
                     using(var output = File.Create(texture)) data.CopyTo(output);
@@ -394,7 +394,7 @@ public sealed partial class Plugin {
                 var strict = CumType(TypePart(a.Skin)) && fileName.StartsWith("m8146b0001", StringComparison.OrdinalIgnoreCase);
                 // (and one from our own leash folder - the plugin's temporary mod, no '|' in its path: several made at once got each
                 // other's files, a whole leash drawn where a toy or the phone should be - toy remote)
-                var ownFile = file.Contains('|') || name.Contains(Path.Combine(Interface.GetPluginConfigDirectory(), "leash") + '\\', StringComparison.OrdinalIgnoreCase);
+                var ownFile = file.Contains('|') || name.Contains(Path.Combine(Plugin.ConfigDirectory, "leash") + '\\', StringComparison.OrdinalIgnoreCase);
                 if((!strict && !ownFile) || string.Equals(fileName, expected, StringComparison.OrdinalIgnoreCase) ||
                    !fileName.StartsWith("m8146b0001", StringComparison.OrdinalIgnoreCase)) {
                     a.FileChecked = true;   // (right - or not one of ours to judge: left be)
