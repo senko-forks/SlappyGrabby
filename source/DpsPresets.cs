@@ -23,15 +23,26 @@ public sealed class DpsPresetPair {
 // DPS presets (the DPS window, above its dropdowns): every DPS setting saved under a name - and in GPose who's posed into
 // whom - loaded again (in GPose: the pairs found again by name among the actors there), or deleted (asked first).
 public sealed partial class Plugin {
-    // (what a preset holds: the DPS window's settings, your spots, your hands' strokes, dangling)
+    // (what a preset holds: every DPS setting - the DPS window's, its dropdowns', your spots, your hands' strokes, dangling;
+    // not where things were picked on a body (the penis's tip, the liquids' spots), nor how far sounds are heard)
     private static readonly string[] DpsPresetFields = {
         "AutoAlign", "PlapOn", "PlapBoost", "PlapSound", "RoomEcho", "JiggleOn", "JiggleStrength", "JigglePartStyle", "ReactOn", "ReactStrength",
         "BellyDepthFrom", "BellyDepthTo", "MouthOpens", "MouthJaw", "ThroatOn", "ThroatStrength", "ThroatDepthFrom", "ThroatDepthTo",
         "BjSucks", "BjGags", "BjVolume", "BjGagVolume", "BjSuckSound", "BjGagSound", "ButtholeOpens", "ButtholeStrength", "PussyOpens", "PussyStrength", "PussyGapes", "ButtholeGapes", "BellyFills", "PenisSoftens", "PenisRests", "PenisPhysicsOn", "BallPhysics", "BallDroop", "BallDroopMost", "BallLower", "PenisStaysHard", "PenisSoftAfterCums", "BallsShrink", "PenisSwingUp", "PenisSwingDown", "PenisSwingSides", "PenisSoftOut", "PenisSoftUp",
         "TitsMove", "TitsBob", "TitsDepth", "TitsMirror", "TitsCrouch", "OralBob", "OralBobSpeed", "OralBobFrom", "OralBobTo", "OralLick", "OralLickSpeed", "OralLickLength", "OralLickGap", "OralRimGap", "OralTongue", "OralLickVolume",
-        "FacesOn", "FaceStrength", "MoanOn", "MoanVoice", "MoanVoiceMale", "MoanGender", "MoanVolume", "MoanRate",
+        "FacesOn", "FaceStrength", "FaceStyle", "FaceTongue", "FaceGiverStyle", "FaceGiverTongue", "FaceDrool", "FaceLipRest", "FaceTongueRest",
+        "MoanOn", "MoanVoice", "MoanVoiceMale", "MoanGender", "MoanVolume", "MoanRate",
         "KnotOn", "KnotAtCm", "KnotGiveCm", "DangleParts", "DangleNoLeft", "DangleNoRight", "DangleStrength", "DangleStyle", "HandStrokes", "DpsHoles",
         "CumColor", "CumGlow", "CumThickness", "CumRopeThickMin", "CumRopeThickMax", "CumDistanceMin", "CumDistanceMax", "CumEyeClose", "CumDroplets", "CumSplats", "CumAmount", "CumSpread", "DpsSpeed",
+        // (sounds: on and how loud - how far they're heard is yours alone, not in it)
+        "SndStrokeOn", "SndStrokeVolume", "SndFingerOn", "SndFingerVolume", "SndTitsOn", "SndTitsVolume", "SndSquelchOn", "SndSquelchVolume",
+        "SndThrobOn", "SndThrobVolume", "SndHeartOn", "SndHeartVolume",
+        // (climax, liquids - not the spots picked on a body: those are the body's)
+        "ClimaxUi", "HeartScale", "HeartOpacity",
+        "SquirtOnClimax", "LactateOnClimax", "MilkDrips", "PussyDrips", "MilkDripsDps", "MilkThickness", "SquirtThickness",
+        "SquirtAim", "MilkAim", "SquirtAimSide", "MilkAimSide", "SquirtPower", "MilkPower",
+        // (penis, dangling, Grab Tits, the test toy)
+        "PenisPermaSoft", "PermaDangle", "GrabTitsMode", "GrabTitsSpeed", "DpsToySpeed", "DpsToySize",
     };
     private static readonly JsonSerializerOptions DpsPresetJson = new() { IncludeFields = true };
 
@@ -51,10 +62,14 @@ public sealed partial class Plugin {
         var target = EditingSettings;   // (GPose: the actor picked's own - else yours)
         try {
             using var doc = JsonDocument.Parse(preset.Settings);
-            foreach(var property in doc.RootElement.EnumerateObject()) {
-                if(Array.IndexOf(DpsPresetFields, property.Name) < 0) continue;
-                if(typeof(Settings).GetField(property.Name, BindingFlags.Public | BindingFlags.Instance) is not { } field) continue;
-                try { field.SetValue(target, property.Value.Deserialize(field.FieldType, DpsPresetJson)); } catch(Exception) { }
+            // (every DPS setting: as the preset has it - one it doesn't have (saved before it was a setting, or unreadable):
+            // as it comes, not left as it was)
+            foreach(var name in DpsPresetFields) {
+                if(typeof(Settings).GetField(name, BindingFlags.Public | BindingFlags.Instance) is not { } field) continue;
+                var read = false;
+                if(doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty(name, out var value))
+                    try { if(value.Deserialize(field.FieldType, DpsPresetJson) is { } got) { field.SetValue(target, got); read = true; } } catch(Exception) { }
+                if(!read) ResetPut(target, SettingsDefaults, name);
             }
         } catch(Exception ex) { Log.Warning($"[dps presets] {preset.Name} couldn't be read: {ex.Message}"); }
         if(target != mainConfig && gposeEditing != 0) RebuildStyle(gposeEditing);
@@ -103,7 +118,7 @@ public sealed partial class Plugin {
         }
         ImGui.SameLine();
         if(ImGui.Button((big ? "SAVE" : "Save") + "##dpspresetsave")) { if(dpsPresetName.Length == 0) dpsPresetName = $"Preset {presets.Count + 1}"; ImGui.OpenPopup("##dpspresetname"); }
-        if(ImGui.BeginPopup("##dpspresetname")) {
+        if(PluginTip.BeginPopup("##dpspresetname")) {
             ImGui.TextUnformatted(Client.IsGPosing && dpsPose.Count > 0 ? "Save the DPS settings - and who's posed into whom here - as:" : "Save the DPS settings as:");
             ImGui.SetNextItemWidth(220 * scale);
             if(ImGui.IsWindowAppearing()) ImGui.SetKeyboardFocusHere();
@@ -129,11 +144,11 @@ public sealed partial class Plugin {
             if(name.Length == 0) ImGui.EndDisabled();
             ImGui.SameLine();
             if(ImGui.Button("Cancel##dpspresetcancel")) ImGui.CloseCurrentPopup();
-            ImGui.EndPopup();
+            PluginTip.EndPopup();
         }
         // deleting one: asked first
         if(dpsPresetDeleteAsk) { dpsPresetDeleteAsk = false; ImGui.OpenPopup("##dpspresetdelete"); }
-        if(ImGui.BeginPopup("##dpspresetdelete")) {
+        if(PluginTip.BeginPopup("##dpspresetdelete")) {
             if(dpsPresetDelete < 0 || dpsPresetDelete >= presets.Count) ImGui.CloseCurrentPopup();
             else {
                 ImGui.TextUnformatted($"Delete the preset \"{presets[dpsPresetDelete].Name}\"? This can't be undone.");
@@ -151,7 +166,7 @@ public sealed partial class Plugin {
                 ImGui.SameLine();
                 if(ImGui.Button("Cancel##dpspresetno", new Vector2(90 * scale, 0))) { dpsPresetDelete = -1; ImGui.CloseCurrentPopup(); }
             }
-            ImGui.EndPopup();
+            PluginTip.EndPopup();
         } else if(!dpsPresetDeleteAsk) dpsPresetDelete = -1;   // (clicked away: not deleted)
         return changed;
     }

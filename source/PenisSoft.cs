@@ -60,6 +60,9 @@ public sealed partial class Plugin {
         }
         softNearby = found.OrderBy(f => f.Item2).Take(16).Select(f => f.Item1).ToArray();
     }
+    private const float ArouseBreast = 0.03f;   // (...a hand on a breast or a cheek of theirs: each - both held, as a hole in use)
+    private const float ArouseSlap = 0.09f, ArouseSlapping = 0.03f;   // (a slap on a breast or a cheek: at once - whose it is, and whose hand)
+    private const float ArouseTouching = 0.012f;   // (...and the one whose hand it is, on someone else's breast, cheek or shaft: slower)
     private const float ArouseTaking = 0.06f, ArouseGiving = 0.035f;   // (turned on: a hole / the mouth used, a hand on someone - a second's worth)
     private const float FirmByStrokes = 0.1f, FirmBySlaps = 0.7f;   // (how fast it firms: strokes and holding it, slaps - against as first made)
     private const float SoftLoose = 2f;          // (soft: how loose it hangs and swings)
@@ -131,6 +134,7 @@ public sealed partial class Plugin {
         var now = clock.Elapsed.TotalSeconds;
         var dt = Math.Clamp(lastDt, 0.001f, 0.1f);
         var me = SelfActor()?.Address ?? 0;
+        var phase = Time("soft: 1 who, touches");
         if(Client.TerritoryType != softTerritory) {
             softTerritory = Client.TerritoryType;
             softStates.Clear();
@@ -211,7 +215,30 @@ public sealed partial class Plugin {
             else Arouse(on, ArouseTaking);                                                     // (a hole or the mouth in use)
         }
         foreach(var (from, on, _, _) in handStrokesNow) if(from != on) Arouse(from, ArouseGiving);   // (stroking, fingering someone)
+        // (a hand on their breasts - a grab, Grab Tits; anyone's hand, their own too: turned on by it, each breast held)
+        // (...their butt the same; and whoever's hand it is - on someone else's breasts, butt or shaft: turned on too, slower)
+        void Breast(HandHold? hold, nint whose) {
+            if(hold == null || hold.Releasing || hold.Away || hold.Zone < 0 || hold.Zone >= ZoneDef.All.Length) return;
+            var kind = ZoneDef.All[hold.Zone].Kind;
+            // (a slap on a breast or a cheek: a good deal at once, each slap - the one slapping a little too)
+            if(hold.Slap) {
+                if(kind is not (ZoneKind.Breasts or ZoneKind.Butt or ZoneKind.Balls)) return;
+                softHands.TryGetValue(hold, out var was);
+                if(!was.Slapped) {
+                    softHands[hold] = (hold.GripT, true);
+                    if(hold.Actor != 0) aroused[hold.Actor] = (aroused.TryGetValue(hold.Actor, out var had) ? had : 0f) + ArouseSlap;
+                    if(whose != 0 && whose != hold.Actor) aroused[whose] = (aroused.TryGetValue(whose, out var gave) ? gave : 0f) + ArouseSlapping;
+                }
+                return;
+            }
+            if(kind is ZoneKind.Breasts or ZoneKind.Butt or ZoneKind.Balls) Arouse(hold.Actor, ArouseBreast);
+            if(kind is ZoneKind.Breasts or ZoneKind.Butt or ZoneKind.Balls or ZoneKind.Penis && whose != 0 && whose != hold.Actor) Arouse(whose, ArouseTouching);
+        }
+        foreach(var h in hands) Breast(h, me);
+        foreach(var remote in remotes.Values) foreach(var h in remote.Hands) Breast(h, remote.Owner);
+        foreach(var (holder, set) in gposeHands) foreach(var h in set) Breast(h, holder);
         List<nint>? gone = null;
+        Phase(ref phase, "soft: 2 each shaft");
         foreach(var (actor, s) in softStates) {
             if(!ObjectAlive(actor) || DrawnLalafell(actor)) { (gone ??= new()).Add(actor); continue; }
             // (GPose: an actor's only while it has it on - its own, or yours on your own character there)
@@ -293,7 +320,8 @@ public sealed partial class Plugin {
             s.InBlend += ((inside ? 1f : 0f) - s.InBlend) * (1 - MathF.Exp(-dt * 6f));
             var shrinkWant = !shrinks || after < 0f ? 0f : after < 10f ? after / 10f : MathF.Max(0f, 1f - (after - 10f) / (BallsBackAfter - 10f));
             s.Shrink += (shrinkWant - s.Shrink) * (1 - MathF.Exp(-dt * 0.6f));
-            if(FarFromCamera(actor)) { s.HipsOn = false; continue; }
+            // (far off, off the screen - or no penis on them at all: nothing to pose)
+            if(FarFromCamera(actor) || PenisModeOf(actor) == PenisNone) { s.HipsOn = false; continue; }
             HipsAccel(actor, s, dt);
             try { SoftPose(actor, s, s.Soft * (1f - s.InBlend), s.Shrink, dt, 1f - s.InBlend); if(s.Soft > 0.01f) SoftGrips(actor); }
             catch(Exception ex) { Log.Warning($"[soft] {ex.Message}"); (gone ??= new()).Add(actor); }
@@ -301,6 +329,7 @@ public sealed partial class Plugin {
             catch(Exception ex) { Log.Warning($"[soft] {ex.Message}"); (gone ??= new()).Add(actor); }
         }
         if(gone != null) foreach(var who in gone) softStates.Remove(who);
+        PhaseEnd(ref phase);
     }
 
     private readonly List<Vector3> softGripPoints = new();

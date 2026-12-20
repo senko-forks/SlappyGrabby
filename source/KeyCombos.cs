@@ -57,21 +57,26 @@ public sealed partial class Plugin {
         return true;
     }
 
-    /// <summary>A combo's key down: one with modifiers read from Windows - the game's own state of it is cleared while
-    /// they're held (ComboKeysTick).</summary>
+    /// <summary>A combo's key down: one with modifiers (or any, with Override game keybinds) read from Windows - the game's own
+    /// state of it is cleared (ComboKeysTick).</summary>
     private static bool ComboKeyDown(VirtualKey key, int mods) =>
-        mods != 0 && !MouseKey(key) ? (GetAsyncKeyState((int)key) & 0x8000) != 0 && GameInFront() : KeyDown(key);
+        (mods != 0 || overridingGameKeybinds) && !MouseKey(key) ? (GetAsyncKeyState((int)key) & 0x8000) != 0 && GameInFront() : KeyDown(key);
+
+    private static bool overridingGameKeybinds;
 
     /// <summary>Every game tick, before the game reads its keys: a combo with modifiers held whole - its key kept from the
-    /// game (Alt + Numpad 1 doesn't do what Numpad 1 does too). Not while you're typing or setting a key.</summary>
+    /// game (Alt + Numpad 1 doesn't do what Numpad 1 does too). With Override game keybinds, single keys too. Not while you're
+    /// typing or setting a key.</summary>
     private void ComboKeysTick() {
+        overridingGameKeybinds = config.OverrideGameKeybinds && config.Enabled && Client.IsLoggedIn;
         if(typingNow || keysOff || CapturingKey != 0 || !config.Enabled) return;
         var down = ModsDown();
-        if(down == 0) return;
+        if(down == 0 && !overridingGameKeybinds) return;
         try {
             foreach(var combo in combosSet) {
                 var (mods, key) = SplitCombo(combo);
-                if(mods == 0 || key == 0 || MouseKey(key) || (down & mods) != mods) continue;
+                if(key == 0 || MouseKey(key)) continue;
+                if(mods == 0 ? !overridingGameKeybinds : (down & mods) != mods) continue;
                 if(Keys.IsVirtualKeyValid(key) && Keys[key]) Keys[key] = false;
             }
         } catch(System.Exception ex) {
@@ -84,7 +89,7 @@ public sealed partial class Plugin {
     private void NoteCombos() {
         var all = new[] { config.Key, config.GroupKey, config.HandLockKey, config.UpDownMirrorKey, config.HoldHandsKey, config.LetGoKey, config.UndressKey,
                           config.KissKey, config.LipKissKey, config.CrouchKey, config.LeftHandKey, config.RightHandKey, config.SlideKey, config.CarryKey, config.LeashKey, config.HugKey, config.PhoneAimKey, config.ToysStopKey,
-                          config.ClimaxKey, config.CumKey, config.CumAimKey };
+                          config.ClimaxKey, config.CumKey, config.CumAimKey, config.MilkKey, config.TailDragKey };
         var set = new List<int>(all.Length);
         foreach(var one in all) if(one != 0 && !set.Contains(one)) set.Add(one);
         combosSet = set.ToArray();

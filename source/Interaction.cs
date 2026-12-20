@@ -109,7 +109,6 @@ public sealed partial class Plugin {
         var now = clock.Elapsed.TotalSeconds;
         UpdateHandLock();
         UpdateUpDownMirror();
-        DrawLockNote();
         UpdateHandButtons();
         var group = CapturingKey == 0 && ComboDown(config.GroupKey);
         var grabOn = ComboDown(config.Key);
@@ -182,8 +181,8 @@ public sealed partial class Plugin {
         var hairHovered = hovered >= 0 && ZoneDef.All[targets[hovered].Zone].Kind == ZoneKind.Hair;
         if(config.MeshPick && !looseHovered && CameraPosition(out var pickCamera)) {
             // (anyone in reach - not only those with a circle: a Lalafell has few of them, the skin's what's picked)
-            var actors = new List<nint>(pickActors);
-            foreach(var t in targets) if(!actors.Contains(t.Actor)) actors.Add(t.Actor);
+            // (everyone with a circle is in it already: added before any of their circles are made)
+            var actors = pickActors;
             bool picked;
             int pickedVertex, pickedSide;
             nint pickedActor;
@@ -208,10 +207,18 @@ public sealed partial class Plugin {
                 pickedVertex = wristAt;
             }
             if(picked && TouchRefused(pickedActor)) picked = false;   // (their Touch off for you: nothing of theirs to grab)
-            // (the lock of hair's circle: kept over that same one's hair - the skin's pick left; over the face, a breast,
-            // someone else in front...: the skin's)
-            if(picked && hairHovered && pickedActor == targets[hovered].Actor && skins.TryGetValue(pickedActor, out var hairCloud) && pickedVertex >= 0 && pickedVertex < hairCloud.Vertices.Count &&
-               hairCloud.Vertices[pickedVertex].Area == TouchArea.Hair) picked = false;
+            // the hair itself under the mouse: the lock that bit of it hangs from, taken there - anywhere on the hair, not
+            // only near a lock's bones. No lock for it: the lock of hair's circle kept over that same one's hair - the
+            // skin's pick left (over the face, a breast, someone else in front...: the skin's)
+            if(picked && skins.TryGetValue(pickedActor, out var hairCloud) && pickedVertex >= 0 && pickedVertex < hairCloud.Vertices.Count &&
+               hairCloud.Vertices[pickedVertex].Area == TouchArea.Hair) {
+                if(config.ZoneOn(ZoneKind.Hair) && !HairRefused(pickedActor) && HairTarget(pickedActor, pickedVertex, pickCamera, out var hairTarget)) {
+                    targets.RemoveAll(t => t.Actor == pickedActor && t.Zone == HairZone);   // (their circle on the lock nearest the mouse: this one instead)
+                    targets.Add(hairTarget);
+                    hovered = targets.Count - 1;
+                    picked = false;
+                } else if((hairHovered && pickedActor == targets[hovered].Actor) || !config.UseHands) picked = false;   // (hands off: the hair's only picked for its locks)
+            }
             if(picked) {
                 meshVertex = pickedVertex;
                 // middle mouse held: the hand already on that part slides to this spot (the group key: both, mirrored)
@@ -308,7 +315,11 @@ public sealed partial class Plugin {
             // walking over to them: the hand tries again as you go - in reach, it takes hold
             if(press is { Grabbing: true, Approaching: true } walking) {
                 // (where the part is now - it may have moved: its circle as found this frame)
-                foreach(var t in targets) if(t.Actor == walking.Target.Actor && t.Zone == walking.Target.Zone) { walking.Target = t; walking.ActorAtPress = ActorAt(t.Actor); break; }
+                // (a lock of hair: that same lock, at that same spot along it - not whichever lock is nearest the mouse now)
+                if(walking.Target.Lock is { } walkLock && CameraPosition(out var walkCamera) &&
+                   HairTargetOn(walking.Target.Actor, walkLock, walking.Target.Along, walkCamera, out var hairNow)) { walking.Target = hairNow; walking.ActorAtPress = ActorAt(hairNow.Actor); }
+                else foreach(var t in targets)
+                    if(t.Actor == walking.Target.Actor && t.Zone == walking.Target.Zone && t.Lock == walking.Target.Lock) { walking.Target = t; walking.ActorAtPress = ActorAt(t.Actor); break; }
                 // (a little inside your reach - 10% - not at its very edge; got there and still not: as far as it does reach)
                 var factor = walking.ArrivedAt is { } got && (DateTime.UtcNow - got).TotalSeconds > 0.6 ? 1f : 0.9f;
                 if(TryStartHands(walking.Target, walking.Pair, walking.Pair == null ? (walking.Button == ImGuiMouseButton.Right ? 1 : 0) : null, walking.Vertex, factor)) {
@@ -424,7 +435,30 @@ public sealed partial class Plugin {
         }
     }
 
-    private void AddTargets(nint actor, Vector3 camera, List<Target> into, bool everything = false) {
+    private readonly List<Target> hairAimTargets = new();
+
+    /// <summary>The lock of hair a point of the hair mesh hangs from (HairAtVertex): its circle there, as AddTargets
+    /// makes hair's.</summary>
+    private bool HairTarget(nint actor, int vertex, Vector3 camera, out Target target) {
+        target = default;
+        return HairZone >= 0 && HairAtVertex(actor, vertex, out var key, out var along) && HairTargetOn(actor, key, along, camera, out target);
+    }
+
+    /// <summary>Hair's circle on that lock (by its tip bone), that far along it - as it is now.</summary>
+    private bool HairTargetOn(nint actor, string key, float along, Vector3 camera, out Target target) {
+        target = default;
+        if(HairZone < 0) return false;
+        hairAimTargets.Clear();
+        hairAim = (actor, key, along);
+        try { AddTargets(actor, camera, hairAimTargets); }
+        finally { hairAim = null; }
+        var found = hairAimTargets.FindIndex(t => t.Zone == HairZone);
+        if(found < 0) return false;
+        target = hairAimTargets[found];
+        return true;
+    }
+
+    private void AddTargets(nint actor, Vector3 camera, List<Target> into, int? heldZone = null) {
         if(!Root(actor, out var rootAt, out var rootTurn, out var rootScale)) return;
         var body = BodyFor(actor);
         try {
@@ -444,38 +478,49 @@ public sealed partial class Plugin {
                 chestForward = SafeNormal(Vector3.Cross(SafeNormal(muneL - muneR, left), chestUp), forward);
             void AddCircle(int z, ZoneDef zone, Vector3 centre, Vector3 outward, Vector3 spin, Vector3 slapWay, float alongAt = float.NaN, float lever = 0, string? hairLock = null) {
                 var world = rootAt + Vector3.Transform(centre * rootScale, rootTurn);
-                if(!everything && Vector3.Distance(camera, world) > config.MaxDistance * Math.Max(0.6f, size)) return;
-                if(!GameGui.WorldToScreen(world, out var screen)) return;
-                // the circle's size on screen: its radius, side-on to the camera
-                var view = SafeNormal(world - camera, Vector3.UnitZ);
-                var side = SafeNormal(Vector3.Cross(view, Vector3.UnitY), Vector3.UnitX);
-                if(!GameGui.WorldToScreen(world + side * zone.Radius * size, out var edge)) return;
-                var pixels = Math.Clamp(Vector2.Distance(screen, edge), 6f, 400f);
+                if(!heldZone.HasValue && Vector3.Distance(camera, world) > config.MaxDistance * Math.Max(0.6f, size)) return;
+                // the circle's size on screen: its radius, side-on to the camera. Off the screen (behind the camera,
+                // first person): no circle - the mouse's pick skips it, but a part looked for (held, grabbed) is still
+                // found where it is
+                Vector2 screen = default;
+                var pixels = 0f;
+                if(GameGui.WorldToScreen(world, out var projected)) {
+                    var view = SafeNormal(world - camera, Vector3.UnitZ);
+                    var side = SafeNormal(Vector3.Cross(view, Vector3.UnitY), Vector3.UnitX);
+                    if(GameGui.WorldToScreen(world + side * zone.Radius * size, out var edge)) {
+                        screen = projected;
+                        pixels = Math.Clamp(Vector2.Distance(projected, edge), 6f, 400f);
+                    }
+                }
+                if(!heldZone.HasValue && pixels <= 0f) return;
                 into.Add(new Target(actor, z, world, screen, pixels, outward, spin, size, rootTurn, rootScale, slapWay, up, alongAt, lever, hairLock));
             }
             for(var z = 0; z < ZoneDef.All.Length; z++) {
                 var zone = ZoneDef.All[z];
-                if(!everything && !config.ZoneOn(zone.Kind)) continue;
+                if(heldZone.HasValue ? z != heldZone.Value : !config.ZoneOn(zone.Kind)) continue;
                 if(LalaOff(zone.Kind) && LalaGuard(actor)) continue;
                 if(zone.Kind is ZoneKind.Skin or ZoneKind.Hand) continue;   // (by the skin itself, no circle)
                 if(zone.Kind == ZoneKind.Hair) {
                     // hair: one circle, on the lock nearest the mouse where it's nearest (everything: on the lock being
                     // pulled - where a hand on it is looked for). Their hair set not to be grabbed: none
-                    if(!HairRefused(actor) && HairSpot(actor, camera, zone.Radius * size, everything, out var hairLock, out var hairAlong, out var hairAt, out var hairDir, out var hairLever))
+                    if(!HairRefused(actor) && HairSpot(actor, camera, zone.Radius * size, heldZone.HasValue, out var hairLock, out var hairAlong, out var hairAt, out var hairDir, out var hairLever))
                         AddCircle(z, zone, hairAt, hairDir, hairDir, Vector3.Zero, hairAlong, hairLever, hairLock);
                     continue;
                 }
                 if(zone.Chains != null) {
                     // one circle, near the tip of the first chain the skeleton has (the erect one; the flaccid one if
                     // there's no erect one) - the other chain's bones sit somewhere you can't see; grabbing bends both
-                    var loose = zone.Kind is ZoneKind.Ears or ZoneKind.Tail;   // (in the other skeletons: face, tail...)
+                    var loose = zone.Kind is ZoneKind.Ears or ZoneKind.Tail;   // (ears in the face's skeleton; the tail's in the body's)
                     if(loose) {
                         // an ear / the tail: a circle on each of its bones (near each one's end), so it can be taken
                         // anywhere along it
                         if(!LooseLine(actor, zone, looseLine)) {
-                            if(looseSaid.Add($"circle {zone.Name}")) Log.Warning($"[zones] {zone.Name}: none of its bones found - no circle");
+                            if(looseSaid.Add($"circle {zone.Name}")) Log.Debug($"[zones] {zone.Name}: none of its bones found - no circle");
                             continue;
                         }
+                        // (the tail: only where one's drawn - not tail bones with no tail on them, a tail a mod hides. A hand
+                        // on it already keeps it)
+                        if(zone.Kind == ZoneKind.Tail && !HasTailMesh(actor) && !HandOnTail(actor)) continue;
                         var total = 0f;
                         for(var k = 1; k < looseLine.Count; k++) total += Vector3.Distance(looseLine[k - 1], looseLine[k]);
                         if(total < 1e-4f) continue;
@@ -488,7 +533,7 @@ public sealed partial class Plugin {
                             AddCircle(z, zone, looseLine[k - 1] + dirHere * piece * share, dirHere, dirHere, Vector3.Zero, at / total, at);
                             sofar += piece;
                         }
-                        if(looseSaid.Add($"circle {zone.Name}")) Log.Warning($"[zones] {zone.Name}: {looseLine.Count - 1} circles");
+                        if(looseSaid.Add($"circle {zone.Name}")) Log.Debug($"[zones] {zone.Name}: {looseLine.Count - 1} circles");
                         continue;
                     }
                     var placed = false;
@@ -550,7 +595,7 @@ public sealed partial class Plugin {
             var any = false;
             foreach(var spring in body.Springs) if(spring != null) { any = true; break; }
             if(!any && press?.Target.Actor != actor && hands[0]?.Actor != actor && hands[1]?.Actor != actor && !RemoteHolds(actor) &&
-                Array.IndexOf(deltaActors, actor) < 0 && body.Pre == null) bodies.Remove(actor);
+                Array.IndexOf(deltaActors, actor) < 0 && Array.IndexOf(fluidDeltaActors, actor) < 0 && body.Pre == null) bodies.Remove(actor);
         }
     }
 
@@ -652,6 +697,8 @@ public sealed partial class Plugin {
                 s.BulgeTarget = 0;
             }
         } else {
+            // (a click on the tail you drag them by, with that hand's button: it lets go - TailDrag.cs)
+            if(TailDragClicked(t, press.Button)) { press = null; return; }
             // a click: a slap - with your hand, if it reaches (the part jolts when the hand gets there), else at once
             var pair = press.Pair;
             // (by hand: harder - a real swing behind it)
@@ -682,7 +729,7 @@ public sealed partial class Plugin {
         var now = DateTime.UtcNow;
         if((now - remote.SlapSoundsFrom).TotalSeconds > 1) { remote.SlapSoundsFrom = now; remote.SlapSounds = 0; }
         if(++remote.SlapSounds > 5) return;
-        SlapSound(t);
+        SlapSound(t, remote.Owner);
     }
 
     /// <summary>A group slap: both, full strength.</summary>
@@ -719,7 +766,7 @@ public sealed partial class Plugin {
         ToyHitNote(ToyHit.Slap, SelfActor()?.Address ?? 0, t.Actor, config.Strength * boost);
         foreach(var one in new[] { t, both }) {
             GrabRules.Slap(SpringFor(BodyFor(one.Actor), one.Zone), SlapInto(one), one.Outward, one.SpinAxis, one.Size, Strength * boost, random);
-            if(config.ShowCircles) slapRings.Add((one.Screen, one.Pixels, now));
+            if(config.ShowCircles && one.Pixels > 0f) slapRings.Add((one.Screen, one.Pixels, now));
         }
         SlapSound(t);
     }
@@ -735,13 +782,13 @@ public sealed partial class Plugin {
         var partner = PartnerZone(t.Zone);
         if(partner >= 0 && config.ZoneOn(ZoneDef.All[partner].Kind))
             GrabRules.Slap(SpringFor(BodyFor(t.Actor), partner), t.SlapWay != Vector3.Zero ? -t.Outward : into, t.Outward, t.SpinAxis, t.Size, Strength * 0.35f * boost, random);
-        if(config.ShowCircles) slapRings.Add((t.Screen, t.Pixels, now));
+        if(config.ShowCircles && t.Pixels > 0f) slapRings.Add((t.Screen, t.Pixels, now));
         SlapSound(t);
     }
 
     /// <summary>A slap's sound, there: one of the takes at random (none there yet: nothing).</summary>
-    private void SlapSound(Target t) {
-        if(SlapTakes() is var takes and > 0) PlaySound($"slap_{random.Next(1, takes + 1)}", t.Centre, 0.9f);
+    private void SlapSound(Target t, nint source = 0) {
+        if(SlapTakes() is var takes and > 0) PlaySound($"slap_{random.Next(1, takes + 1)}", t.Centre, 0.9f, source: source);
     }
 
     /// <summary>A slap with your hand (the button's - both for a group slap): it swings in, the hit when it lands, and

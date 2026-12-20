@@ -24,8 +24,8 @@ public sealed partial class Plugin {
     internal const string CumSplatType = "cumsplat";   // (the other look: gobs with fingers, thrown-off droplets, uneven ropes - the same bones)
     private const int CumShotPieces = ShotPerStandIn * 2;
     private string CumShotLook => LookKey(config.CumSplats ? CumSplatType : CumShotType, "silver", config.CumColor);
-    private static bool CumType(string type) => type == DripType || type == CumShotType || type == CumSplatType || type == CumStrandType || type == SquirtType || type == MilkType;
-    private static bool CumBigType(string type) => type == CumShotType || type == CumSplatType || type == SquirtType || type == MilkType;   // (on the cum skeleton: all its bones)
+    private static bool CumType(string type) => type == DripType || type == CumShotType || type == CumSplatType || type == CumStrandType || type == SquirtType || type == MilkType || type == DroolType;
+    private static bool CumBigType(string type) => type == CumShotType || type == CumSplatType || type == SquirtType || type == MilkType || type == DroolType;   // (on the cum skeleton: all its bones)
 
     private double climaxAt = -100;
     private const double ClimaxLength = 4.2;
@@ -82,6 +82,8 @@ public sealed partial class Plugin {
         public int WasStage;           // (kept: where it was - 2 the floor, 4 skin - for the one ahead of it to line up to)
         public nint OnActor;           // (on skin: whose, which of their skin points - and which way it lies, their model space)
         public int OnVertex = -1;
+        public int OnRead;             // (the skin's reading that point is a number in - read again since: put back by OnAnchor)
+        public KeptAnchor OnAnchor;    // (where it landed on the body at rest - CumKeep.cs)
         public int[] OnAround = Array.Empty<int>();   // (the skin points round it - their facing averaged: the skin's lie there, not one point's)
         public Vector3 OnLay;
         public Vector3 At, Speed, Lay;   // (Lay: which way it was going as it landed - a strand's piece lands as a streak)
@@ -130,9 +132,10 @@ public sealed partial class Plugin {
 
     /// <summary>A piece's path this frame against someone's skin: the skin point it hits (the nearest to the path, facing
     /// it, near enough) - its world spot and facing. Only the skin's patches near the path are looked through.</summary>
-    private unsafe bool ShotHitSkin(nint actor, Vector3 from, Vector3 to, float reach, bool self, out int vertex, out Vector3 at, out Vector3 normal) {
-        vertex = -1; at = normal = default;
+    private unsafe bool ShotHitSkin(nint actor, Vector3 from, Vector3 to, float reach, bool self, out int vertex, out Vector3 at, out Vector3 normal, out int read) {
+        vertex = -1; at = normal = default; read = 0;
         if(actor == 0 || !skins.TryGetValue(actor, out var cloud) || !cloud.Done) return false;
+        read = cloud.Read;   // (the reading the point found is a number in)
         if(cloud.Patches == null) MakePatches(cloud);   // (made the first time anything looks - the mouse did, before)
         if(cloud.Patches is not { } patches) return false;
         var pose = Pose(actor, out _);
@@ -150,17 +153,12 @@ public sealed partial class Plugin {
             return Vector3.Distance(p, a + ab * along);
         }
         var near = reach / size;
-        var genital = cloud.GenitalBone ??= cloud.BoneNames.Select(n => n.StartsWith("iv_ochinko", StringComparison.Ordinal) || n.StartsWith("iv_funyachin", StringComparison.Ordinal) ||
-                                                                       n.StartsWith("iv_kintama", StringComparison.Ordinal) || n.StartsWith("iv_tama", StringComparison.Ordinal)).ToArray();
         var best = float.MaxValue;
         var found = -1;
         Vector3 bestAt = default, bestNormal = default;
         void Look(int index) {
             var v = cloud.Vertices[index];
-            if(v.Kind is ZoneKind.Penis or ZoneKind.Balls or ZoneKind.Hand) return;   // (no one's shaft, nor a hand on it: it never sticks there - it slides off, on by)
-            // (...nor anything hung on a penis's or testicle's bones - a flaccid one, the balls - whatever part it was read as)
-            for(var w = 0; w < v.Bones.Length; w++) if(v.Weights[w] > 0.25f && v.Bones[w] < genital.Length && genital[v.Bones[w]]) return;
-            if(v.Area == TouchArea.Hair || v.Kind is ZoneKind.Ears or ZoneKind.Tail) return;   // (hair, ears, tails: it passes them by - skin only)
+            if(!CumSticksTo(cloud, v)) return;
             if(!SkinPointNow(body, pose, cloud, v, out var p, out var n)) return;
             var d = Apart(p, out _);
             if(d > near || d >= best) return;
@@ -208,12 +206,27 @@ public sealed partial class Plugin {
         return true;
     }
 
+    /// <summary>A skin point cum can stick to: not a shaft, the balls or a hand (it slides off them, on by), nor anything
+    /// hung on a penis's or testicle's bones (a flaccid one, the balls - whatever part it was read as), nor hair, ears or
+    /// a tail (it passes them by - skin only).</summary>
+    private static bool CumSticksTo(SkinCloud cloud, SkinVertex v) {
+        if(v.Kind is ZoneKind.Penis or ZoneKind.Balls or ZoneKind.Hand) return false;
+        var genital = cloud.GenitalBone ??= cloud.BoneNames.Select(n => n.StartsWith("iv_ochinko", StringComparison.Ordinal) || n.StartsWith("iv_funyachin", StringComparison.Ordinal) ||
+                                                                       n.StartsWith("iv_kintama", StringComparison.Ordinal) || n.StartsWith("iv_tama", StringComparison.Ordinal)).ToArray();
+        for(var w = 0; w < v.Bones.Length; w++) if(v.Weights[w] > 0.25f && v.Bones[w] < genital.Length && genital[v.Bones[w]]) return false;
+        return !(v.Area == TouchArea.Hair || v.Kind is ZoneKind.Ears or ZoneKind.Tail);
+    }
+
     /// <summary>The skin points nearest one (at rest, a couple of centimetres round it): for its smoothed facing.</summary>
-    private int[] SkinAround(nint actor, int vertex) {
-        if(!skins.TryGetValue(actor, out var cloud) || !cloud.Done || vertex < 0 || vertex >= cloud.Vertices.Count) return Array.Empty<int>();
+    private int[] SkinAround(nint actor, int vertex) =>
+        skins.TryGetValue(actor, out var cloud) && cloud.Done ? SkinAround(cloud, vertex) : Array.Empty<int>();
+
+    /// <summary>The same, from the skin itself (its grid: the cubes round the point, not every point).</summary>
+    private static int[] SkinAround(SkinCloud cloud, int vertex) {
+        if(vertex < 0 || vertex >= cloud.Vertices.Count) return Array.Empty<int>();
         var centre = cloud.Vertices[vertex].Rest;
         var near = new List<(float D, int I)>();
-        for(var i = 0; i < cloud.Vertices.Count; i++) {
+        foreach(var i in cloud.RestGrid != null ? RestNear(cloud, centre) : Enumerable.Range(0, cloud.Vertices.Count)) {
             if(i == vertex) continue;
             var d = Vector3.DistanceSquared(cloud.Vertices[i].Rest, centre);
             if(d < 0.025f * 0.025f) near.Add((d, i));
@@ -240,6 +253,8 @@ public sealed partial class Plugin {
     /// <summary>Where the opening of a shaft's tip is (world) and which way it points: past the chain's last joint by about
     /// a tenth of its length, then moved as set (along / up / to the side - cm). <paramref name="drawn"/>: read from the
     /// bones as posed this frame (the bone update) - else as the game last drew them (the UI).</summary>
+    private const float FlaccidTipPast = 0.35f;   // (the flaccid shaft's skin past its last joint, as a share of its length: its last bone and the tip - not measured yet)
+
     private unsafe bool PenisTipWorld(nint actor, bool drawn, out Vector3 at, out Vector3 dir, bool bare = false, bool skinTip = false) {
         at = dir = default;
         if(PenisZone < 0 || ZoneDef.All[PenisZone].Chains is not { Length: > 0 } chains) return false;
@@ -265,10 +280,11 @@ public sealed partial class Plugin {
             if(length < 0.01f || !ShaftCurveAt(points, 1f, out var end, out var way)) continue;
             // (the bone update: read before Customize+ & co change the shaft - so moved to where it's really drawn, as
             // measured on the last frame; the UI reads it as drawn already)
+            var drawnBy = Vector3.Zero;   // (the bone update: how far the end is drawn from where it reads it)
             if(drawn && OnBoneThread) {
                 var inv = Quaternion.Inverse(rootTurn);
                 tipPosed[actor] = (Vector3.Transform(end - rootAt, inv) / rootScale, length, clock.Elapsed.TotalSeconds);
-                if(tipFixes.TryGetValue(actor, out var fix)) { end += Vector3.Transform(fix.Delta * rootScale, rootTurn); length *= fix.Ratio; }
+                if(tipFixes.TryGetValue(actor, out var fix)) { drawnBy = Vector3.Transform(fix.Delta * rootScale, rootTurn); end += drawnBy; length *= fix.Ratio; }
             }
             dir = way;
             if(bare) { at = end; return float.IsFinite(at.X + at.Y + at.Z); }   // (the shaft's own end - no tip offsets)
@@ -291,7 +307,25 @@ public sealed partial class Plugin {
             var side = Vector3.Cross(dir, up);
             // (the opening as its owner set it for the shaft worn - not known, the shaft's tip)
             var (along, upBy, sideBy) = setUp == null ? (0f, 0f, 0f) : chain == chains[0] ? (setUp.Along, setUp.Up, setUp.Side) : (setUp.AlongF, setUp.UpF, setUp.SideF);
-            at = end + dir * (length * 0.1f + along / 100f) + up * (upBy / 100f) + side * (sideBy / 100f);
+            // (the erect shaft's last joint is at its tip. The flaccid one's isn't: iv_funyachin_phy_d starts a good way
+            // short of the end of its skin - shot from just past that joint, the cum began inside the shaft and got caught
+            // in it. From where its skin really ends instead (as measured off its model; its owner's clicked tip if set))
+            var opening = end + dir * (length * 0.1f);
+            if(chain != chains[0]) {
+                var skinPast = dpsTips.TryGetValue(actor, out var flaccidTips) ? flaccidTips[1] : 0f;
+                opening = end + dir * length * (skinPast > 0.05f ? skinPast : FlaccidTipPast);
+                // (its owner's clicked tip: right there - not just as far along)
+                // (read on the bone update: before the game's own physics swings the soft shaft - moved as its end is
+                // drawn, else it came out where the shaft hangs unswung, down between the thighs)
+                if(setUp != null && ClickedTipWorld(actor, setUp, out var clicked)) opening = clicked + drawnBy;
+                // (and out the way the whole soft shaft points - root to opening: its last bone alone curls down and back
+                // round the end, and shot that way it went down between the thighs)
+                dir = SafeNormal(opening - points[0], dir);
+                up = Vector3.Transform(Vector3.UnitY, rootTurn);
+                up = SafeNormal(up - dir * Vector3.Dot(up, dir), Vector3.UnitY);
+                side = Vector3.Cross(dir, up);
+            }
+            at = opening + dir * (along / 100f) + up * (upBy / 100f) + side * (sideBy / 100f);
             // (the way it shoots turned as set - the flaccid one's own way off its bones)
             if(setUp != null) {
                 var (pitch, yaw) = chain == chains[0] ? (setUp.Pitch, setUp.Yaw) : (setUp.PitchF, setUp.YawF);
@@ -310,13 +344,15 @@ public sealed partial class Plugin {
     private readonly System.Collections.Concurrent.ConcurrentQueue<RemotePlayer> climaxAsked = new();
     private readonly System.Collections.Concurrent.ConcurrentQueue<(RemotePlayer Remote, bool Inside)> remoteClimaxes = new();
 
-    private string ClimaxSyncState() => FloodSyncState() + HoleDripState() + FluidSyncState() + (climaxSyncCount == 0 ? string.Empty : $",\"cx\":{climaxSyncCount}") +
+    private string ClimaxSyncState() => FloodSyncState() + HoleDripState() + FluidSyncState() + GrabTitsState() + MilkKeyState() + (climaxSyncCount == 0 ? string.Empty : $",\"cx\":{climaxSyncCount}") +
         (climaxStartCount == 0 || SelfLalafell ? string.Empty : $",\"cl\":[{climaxStartCount},{(climaxStartInside ? 1 : 0)}]") + (SelfLalafell ? string.Empty : CumAimState()) + CumGroupState() + SoloSeqState() + ReceiverState();
 
     private void ReceiveClimaxSync(RemotePlayer remote, System.Text.Json.JsonElement d) {
         ReceiveFloodSync(remote, d);
         ReceiveHoleDrip(remote, d);
         ReceiveFluidSync(remote, d);
+        ReceiveGrabTits(remote, d);
+        ReceiveMilkKey(remote, d);
         ReceiveCumAim(remote, d);
         ReceiveCumGroup(remote, d);
         ReceiveSoloSeq(remote, d);
@@ -381,14 +417,14 @@ public sealed partial class Plugin {
             }
             // (a DPS near you that you're not in: theirs played here as they play it - not passed on, nobody here comes)
             else if(asker.Owner != 0 && !SequenceOn && !Client.IsGPosing && DpsSpeedGroup().Count == 0 && DpsChainOf(asker.Owner, withSelf: false).Count > 0
-                    && !FarFromCamera(asker.Owner, KissShownWithin * 2)) {
+                    && !FarAway(asker.Owner, KissShownWithin * 2)) {
                 if(LoggingOn) Log.Warning($"[climax] {NameOf(asker.Owner)} pressed the heart near you - their sequence played here");
                 SequenceStart(asker.Owner);
             }
         var inDps = DpsSpeedGroup().Count > 0;
         // (a sequence of a DPS near you that you're not in - played here, watched: not yours, no heart for it)
         // (fingering yourself: the heart too - its climax is your own, built up to)
-        var going = stroking || FingeringYourself() || SoloSeqOn || inDps || CumGroupCount > 0 || (ClimaxOn && cumSource == 0) || (SequenceOn && !SequenceWatching);
+        var going = stroking || FingeringYourself() || GrabbingTits || GrabbedTitsNow(SelfActor()?.Address ?? 0) || SoloSeqOn || inDps || CumGroupCount > 0 || (ClimaxOn && cumSource == 0) || (SequenceOn && !SequenceWatching);
         // (GPose with any fluid about: the heart out - its Clean up there for all of it)
         var gposeFluid = GposeFluid || GposeActorFilled(HeartGposeActor());   // (or the actor targeted there's full)
         // (an actor of yours controlled - Actor Controls: the heart out, its own)
@@ -478,18 +514,10 @@ public sealed partial class Plugin {
 
     private readonly HashSet<int> climaxTouched = new();
 
-    /// <summary>(The bone update, after the DPS) the shaft throbbing, the pieces shot, flying, landing, soaking away.</summary>
-    private unsafe void ApplyClimax() {
+    // Drain incoming starts once. The shaft pose is needed by grips and emitters
+    // even on frames when no new shot is due.
+    private void PoseClimaxShafts() {
         var now = clock.Elapsed.TotalSeconds;
-        var dt = (float)Math.Clamp(climaxLastAt > 0 ? now - climaxLastAt : 0, 0, 0.05);
-        climaxLastAt = now;
-        if(climaxRestart) {
-            climaxRestart = false;
-            // (the last shot's strands still settling: kept as they are, staying - not dropped for the new ones)
-            foreach(var strand in cumStrands) { if(strand.On && CumStays) KeepStrand(strand); strand.On = false; }
-            shotsDue.Clear();
-            strandLast.Clear();
-        }
         while(otherClimaxAsked.TryDequeue(out var asked)) {
             // (someone not in a DPS with you: seen only if you're close - and what's left of their last shrinks)
             var me0 = SelfActor()?.Address ?? 0;
@@ -509,13 +537,31 @@ public sealed partial class Plugin {
         if(!config.Enabled || SelfLalafell || SelfActor() is not { } self) return;
         var me = self.Address;
         var t = now - climaxAt;
+        // the throbs: the shaft tipped up a little at each, the stronger ones more (yours - and anyone else's coming)
+        if(cumSource == 0 && t < ClimaxLength) ThrobShaft(me, t);
+        foreach(var o in otherClimaxes) if(now - o.At < ClimaxLength && ObjectAlive(o.Actor)) ThrobShaft(o.Actor, now - o.At);
+    }
+
+    /// <summary>Emit and simulate from the finished pose.</summary>
+    private unsafe void ApplyClimax() {
+        var now = clock.Elapsed.TotalSeconds;
+        var dt = (float)Math.Clamp(climaxLastAt > 0 ? now - climaxLastAt : 0, 0, 0.05);
+        climaxLastAt = now;
+        if(climaxRestart) {
+            climaxRestart = false;
+            // (the last shot's strands still settling: kept as they are, staying - not dropped for the new ones)
+            foreach(var strand in cumStrands) { if(strand.On && CumStays) KeepStrand(strand); strand.On = false; }
+            shotsDue.Clear();
+            strandLast.Clear();
+        }
+        if(now > cumShotUntil) return;
+        if(!config.Enabled || SelfLalafell || SelfActor() is not { } self) return;
+        var me = self.Address;
+        var t = now - climaxAt;
         var shotTargets = ShotTargets();   // (this frame's - worked out once)
         // (the skin worked out again for this frame - the jiggle and the rest have moved the bodies since the hands looked)
         foreach(var target in shotTargets)
             if(target != 0 && skins.TryGetValue(target, out var targetCloud) && targetCloud.FrameStamp.Length > 0) Array.Fill(targetCloud.FrameStamp, -1);
-        // the throbs: the shaft tipped up a little at each, the stronger ones more (yours - and anyone else's coming)
-        if(cumSource == 0 && t < ClimaxLength) ThrobShaft(me, t);
-        foreach(var o in otherClimaxes) if(now - o.At < ClimaxLength && ObjectAlive(o.Actor)) ThrobShaft(o.Actor, now - o.At);
         // the shots: at each throb, a strand - pieces one right after another, the first fastest, each a little slower so
         // it draws out long as it flies, thicker and thinner along it - and a few loose drops
         var flood = cumSource != 0;
@@ -582,12 +628,14 @@ public sealed partial class Plugin {
                     foreach(var target in shotTargets) {
                         var selfShot = target == (p.From != 0 ? p.From : me);
                         if(selfShot && ShooterTip(target, me, out var ownTip, out _) && Vector3.Distance(p.At, ownTip) < 0.035f) continue;   // (just out of the tip: not yet - by distance, not time: pressed against you, it lands at once)
-                        if(ShotHitSkin(target, was, p.At, 0.012f + 0.004f * p.Size, selfShot, out var vertex, out var hitAt, out var hitNormal)) {
+                        if(ShotHitSkin(target, was, p.At, 0.012f + 0.004f * p.Size, selfShot, out var vertex, out var hitAt, out var hitNormal, out var hitRead)) {
                             p.Stage = 4;
                             p.Since = now;
                             p.OnActor = target;
                             CumEyeHit(target, hitAt);
                             p.OnVertex = vertex;
+                            p.OnRead = hitRead;
+                            p.OnAnchor = SkinAnchorOf(target, hitRead, vertex);
                             p.OnAround = SkinAround(target, vertex);
                             p.At = hitAt;
                             // (which way it lies: along the way it was going, flat to the skin - kept in their own space)
@@ -609,6 +657,8 @@ public sealed partial class Plugin {
                     break;
                 }
                 case 4: {
+                    // (the body read again since it landed - a new outfit: put back where it sat, or let go)
+                    if(!SkinPointStill(p.OnActor, ref p.OnRead, ref p.OnVertex, ref p.OnAround, p.OnAnchor)) { p.Stage = 5; p.Since = now - 2; break; }
                     // (on skin: going with it - a while, then fading off; staying: kept, once the one behind it's down too)
                     if(ShotOnSkin(p, out var skinAt, out _, out _)) p.At = skinAt;
                     var behind = p.Next >= 0 ? shotPieces[p.Next] : null;
@@ -620,7 +670,7 @@ public sealed partial class Plugin {
                     break;
                 }
                 case 5:
-                    if(ShotOnSkin(p, out var fadingAt, out _, out _)) p.At = fadingAt;
+                    if(SkinPointStill(p.OnActor, ref p.OnRead, ref p.OnVertex, ref p.OnAround, p.OnAnchor) && ShotOnSkin(p, out var fadingAt, out _, out _)) p.At = fadingAt;
                     if(now - p.Since > 2) { p.Stage = 0; p.Strand = -1; p.Next = -1; p.OnActor = 0; p.OnVertex = -1; p.OnAround = Array.Empty<int>(); }
                     break;
                 case 2: {
@@ -755,7 +805,7 @@ public sealed partial class Plugin {
                     // surface at its edges - so it rests on the skin, not in it)
                     var halfWide = 0.005f * w;
                     var lift = 0.0012f + 0.005f * flat + halfWide * halfWide / (2f * 0.04f);
-                    if((behind is { Stage: 4 or 5 } || behind is { Stage: 6, WasStage: 4 }) && behind.OnActor == p.OnActor && behind.Strand == p.Strand && p.Strand >= 0 &&
+                    if((behind is { Stage: 4 or 5 } || behind is { Stage: 6, WasStage: 4 }) && behind.OnActor == p.OnActor && behind.OnRead == p.OnRead && behind.Strand == p.Strand && p.Strand >= 0 &&
                        ShotOnSkin(behind, out var behindAt, out var behindNormal, out _) && Vector3.Distance(behindAt, skinAt) is > 0.002f and < 0.06f) {
                         // (a line to the one behind: straight across, so lifted at its middle by how much the skin bulges
                         // between the two - from how far apart their facings are)
@@ -829,6 +879,7 @@ public sealed partial class Plugin {
             var pose = Pose(actor, out _);
             if(lift > 0.001f && pose != null && pose->ModelInSync != 0) {
                 var body = HandBody(actor);
+                climaxMoved.Add(actor);
                 foreach(var chain in chains) {
                     var b0 = BoneIndex(body, pose, chain[0]);
                     var b1 = BoneIndex(body, pose, chain[^1]);
@@ -837,7 +888,9 @@ public sealed partial class Plugin {
                     var axis = Vector3.Cross(along, Vector3.UnitY);
                     if(axis.LengthSquared() < 1e-6f) continue;
                     climaxTouched.Clear();
-                    RotateSubtree(body, pose, b0, baseAt, Quaternion.CreateFromAxisAngle(Vector3.Normalize(axis), 12f * MathF.PI / 180f * MathF.Min(lift, 1.2f)), climaxTouched);
+                    var pulse = 12f * MathF.PI / 180f * MathF.Min(lift, 1.2f);
+                    var room = MathF.Acos(Math.Clamp(along.Y, -1, 1));
+                    RotateSubtree(body, pose, b0, baseAt, Quaternion.CreateFromAxisAngle(Vector3.Normalize(axis), MathF.Min(pulse, room)), climaxTouched);
                     // (and it swells on each throb - every bone of the shaft a little bigger, then back)
                     var swell = 1f + 0.07f * MathF.Min(lift, 1.2f);
                     foreach(var name in chain) {

@@ -50,6 +50,10 @@ public sealed partial class Plugin {
         public readonly int Segments = 4;
         public readonly float[] Floor = new float[2];
         public double FloorAt = -100;
+        // (milked by hand - MilkKey.cs: till when; which nipples (1 left, 2 right - 3: both, as ever); the frame it was last
+        // asked; and till when a squirt of its own - both nipples - is going)
+        public double HandUntil = -100, FullUntil = -100;
+        public int Sides = 3, HandFrame = -1;
         public nint Who;   // (whose: 0 yours - else a pair's, shown here as they sent it)
         public FluidRun(string type, nint slot, int drops, int jets, nint who = 0) {
             Type = type; Slot = slot; Drops = drops; Jets = jets; JetBase = drops; Who = who;
@@ -118,6 +122,8 @@ public sealed partial class Plugin {
         run.Until = now + (run.Type == SquirtType ? 3.4 : 4.6);
         run.DripUntil = run.Until + (run.Type == SquirtType ? 5 : 7);
         run.FloorAt = -100;
+        run.FullUntil = run.Until;
+        run.Sides = 3;
     }
 
     internal void FluidStop() {
@@ -158,6 +164,7 @@ public sealed partial class Plugin {
 
     /// <summary>A shaft between your breasts.</summary>
     private bool TakingTits(nint me) {
+        if(GrabbedTitsNow(me)) return true;   // (hands on them by Grab Tits: as a titjob)
         foreach(var (_, on, which, _) in dpsNow) if(on == me && which == DpsTits) return true;
         return false;
     }
@@ -192,6 +199,7 @@ public sealed partial class Plugin {
             squirtRun.Steady = fingered && t - pussyFingeredSince >= 30;
             if(squirtRun.Steady && (mainConfig.SquirtSpotSet || MyHole(0) is { Set: true })) squirtRun.DripUntil = Math.Max(squirtRun.DripUntil, t + 0.5);
         }
+        ApplyMilkHands();   // (the Milk key: the breasts held, milked - MilkKey.cs)
         ApplyFluid(squirtRun, squirtLoop);
         ApplyFluid(milkRun, milkLoop);
         ApplyActorFluids();
@@ -200,16 +208,31 @@ public sealed partial class Plugin {
         // you, while they're in use or shown. Not measured, the last measure was used - from another pose: off the spot)
         var now = clock.Elapsed.TotalSeconds;
         var using_ = fluidPicking != 0 || dpsDevWindow.IsOpen || renderFrame - fluidSpotsShownFrame < 10 || squirtRun.Busy(now) || milkRun.Busy(now);
-        if(using_ && (mainConfig.SquirtSpotSet || mainConfig.MilkSpotSet || fluidPicking != 0) && SelfActor() is { } self) {
-            RecordPre(self.Address);
-            if(Array.IndexOf(deltaActors, self.Address) < 0) deltaActors = [.. deltaActors, self.Address];
-        }
+        // (kept in a list of their own: the hands' list is made again each frame without them - measured only now and then, off)
+        var measured = new System.Collections.Generic.List<nint>(2);
+        if(using_ && (mainConfig.SquirtSpotSet || mainConfig.MilkSpotSet || fluidPicking != 0) && SelfActor() is { } self) measured.Add(self.Address);
         // (the actor being edited: its spots measured the same, while they're picked or shown)
-        if((fluidPicking != 0 || renderFrame - fluidSpotsShownFrame < 10) && EditingAnActor && gposeEditing is var edited and not 0 && ObjectAlive(edited)) {
-            RecordPre(edited);
-            if(Array.IndexOf(deltaActors, edited) < 0) deltaActors = [.. deltaActors, edited];
-        }
+        if((fluidPicking != 0 || renderFrame - fluidSpotsShownFrame < 10) && EditingAnActor && gposeEditing is var edited and not 0 && ObjectAlive(edited)) measured.Add(edited);
+        // (whoever's legs are posed - crouched, knelt: measured too - where their feet and knees are really drawn, KissLegs.cs)
+        foreach(var legs in legMeasure) if(!measured.Contains(legs) && ObjectAlive(legs)) measured.Add(legs);
+        fluidDeltaActors = measured.Count == 0 ? Array.Empty<nint>() : measured.ToArray();
     }
+
+    private volatile nint[] fluidDeltaActors = Array.Empty<nint>();
+
+    /// <summary>(The bone update, last) the liquids' ones as we leave them - after the jiggle, the holes and all that
+    /// move the breasts and the pussy after the liquids are posed: taken before those, Customize+'s measure carried
+    /// them too, and the dots came out off by that. Held by the hands: theirs stands (it's measured with them).</summary>
+    private void FluidRecordPre() {
+        var followed = deltaActors;
+        foreach(var actor in fluidDeltaActors) {
+            if(!ObjectAlive(actor)) continue;
+            // (posed legs: always taken here, at the very end - the hands' own record is from the middle of the frame)
+            var legs = legMeasure.Contains(actor);
+            if(legs || Array.IndexOf(followed, actor) < 0) RecordPre(actor);
+            if(legs) BodyFor(actor).LegPreFrame = renderFrame;
+        }
+    }   // (measured for the liquids' spots - Customize+: the draw step's, with the hands')
 
     /// <summary>Where it comes out (world) and which way, by source: the pussy's opening - or a nipple (0 left, 1 right).</summary>
     private unsafe bool FluidSource(FluidRun run, nint who, FluidLook look, int source, out Vector3 at, out Vector3 dir) {
@@ -224,6 +247,21 @@ public sealed partial class Plugin {
                 var hips = Vector3.Cross(across, Vector3.UnitY);
                 hips.Y = 0;
                 if(hips.LengthSquared() > 1e-6f) forward = SafeNormal(Vector3.Transform(Vector3.Normalize(hips), turn), forward);
+            }
+        }
+        // (milk: the way the chest faces as posed - not the character's way: turned, bent over, a twist of the upper body,
+        // the milk went off the way the character faced instead of the way the breasts do)
+        var chestModel = Vector3.UnitZ;
+        if(run.Type == MilkType && Pose(who, out _) is var chestPose && chestPose != null) {
+            var chestBody = HandBody(who);
+            var chest = BoneIndex(chestBody, chestPose, "j_sebo_c");
+            if(chest >= 0 && Read(chestPose, chest, out _, out var chestTurn)) {
+                var bent = Quaternion.Normalize(chestTurn * Quaternion.Inverse(RestTransform(chestPose, chest).Turn));
+                var facing = Vector3.Transform(Vector3.UnitZ, bent);
+                if(float.IsFinite(facing.X) && facing.LengthSquared() > 0.5f) {
+                    chestModel = Vector3.Normalize(facing);
+                    forward = SafeNormal(Vector3.Transform(chestModel, turn), forward);
+                }
             }
         }
         // (a spot picked on the skin: out of it, the skin's way out - squirting bent forward, milk a little down)
@@ -250,7 +288,7 @@ public sealed partial class Plugin {
         var tipAt = baseAt;
         var w = Vector3.UnitZ;
         if(Read(pose, BoneIndex(body, pose, $"iv_c_mune_{s}"), out var tip, out _)) { tipAt = tip; w = SafeNormal(tip - baseAt, Vector3.UnitZ); }
-        if(Vector3.Dot(w, Vector3.UnitZ) < 0.2f) w = SafeNormal(w + Vector3.UnitZ, Vector3.UnitZ);
+        if(Vector3.Dot(w, chestModel) < 0.2f) w = SafeNormal(w + chestModel, chestModel);
         var local = tipAt + w * (tipAt != baseAt ? 0.012f : 0.07f);
         at = rootAt + Vector3.Transform(local * scale, turn);
         dir = FluidAim(run, look, SafeNormal(Vector3.Transform(w, turn) + forward, forward));
@@ -315,8 +353,12 @@ public sealed partial class Plugin {
                 if(into is >= 0 and < 0.45) strength = MathF.Max(strength, gushPower[g] * (float)Math.Sin(Math.PI * Math.Min(into / 0.45, 1.0)) * 0.6f + gushPower[g] * 0.4f);
             }
         } else {
-            var phase = t % 1.15;   // (a squeeze every 1.15 s, flowing for 0.55 of it)
-            strength = phase < 0.55 ? (float)Math.Sin(Math.PI * phase / 0.55) : 0f;
+            // (milked by hand: with each of the hand's squeezes - MilkKey.cs)
+            var byHand = now < run.HandUntil && now >= run.FullUntil;
+            var every = byHand ? MilkHandEvery : 1.15;   // (a squeeze every 1.15 s, flowing for 0.55 of it)
+            var flow = byHand ? MilkHandFlow : 0.55;
+            var phase = t % every;
+            strength = phase < flow ? (float)Math.Sin(Math.PI * phase / flow) : 0f;
         }
         if(!run.Flowing(now)) strength = 0f;
 
@@ -333,7 +375,7 @@ public sealed partial class Plugin {
             var jet = run.JetList[j];
             var on = jet.Stop > now;
             var need = run.Type == SquirtType ? (j == 0 ? 0.12f : 0.45f + 0.2f * j) : (j < 2 ? 0.15f : 0.5f);
-            var want = strength > need && !run.Burst;
+            var want = strength > need && !run.Burst && (run.Type == SquirtType || (run.Sides & (1 << (j % 2))) != 0);
             if(want && !on) {
                 jet.Start = now; jet.Stop = now + 30;
                 jet.Source = run.Type == SquirtType ? 0 : j % 2;
@@ -353,7 +395,8 @@ public sealed partial class Plugin {
                 var free = Array.FindIndex(run.DropList, d => !d.On);
                 if(free < 0) break;
                 var stream = run.JetList[fluidRandom.Next(Math.Max(1, run.Type == SquirtType ? 1 + (strength > 0.65f ? 2 : 0) : streams))];
-                if(stream.Stop <= now) stream = run.JetList[0];
+                if(stream.Stop <= now) stream = Array.Find(run.JetList, one => one.Stop > now) ?? stream;
+                if(stream.Stop <= now) break;   // (none going - only one nipple's, and not yet)
                 var d = run.DropList[free];
                 var s = stream.Source;
                 var aim = SafeNormal(dir[s] + stream.Aim, dir[s]);
@@ -391,6 +434,8 @@ public sealed partial class Plugin {
                 var d = run.DropList[free];
                 d.On = true; d.Down = false; d.Since = now;
                 d.Source = fluidRandom.Next(sources);
+                // (milked by hand a moment ago: only what was milked drips after)
+                if(sources == 2 && run.Sides is 1 or 2 && now < run.HandUntil + 3.5) d.Source = run.Sides - 1;
                 d.HangUntil = now + 0.45 + fluidRandom.NextDouble() * 0.6;
                 d.At = at[d.Source];
                 d.Speed = Vector3.Zero;

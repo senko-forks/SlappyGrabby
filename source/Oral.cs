@@ -128,6 +128,13 @@ public sealed partial class Plugin {
         public Vector3 Wanted, Along;
         public float DepthFix, Settled, FixLevel;
         public bool FixSat;
+        // (debug logging on - HeadWatch.cs: this frame's goal found, in reach, leant to; the goal, the shaft's base and the
+        // mouth spot it was worked out from (world); or why it was let be)
+        public float Pace = 1f;       // (a bob: how much faster than set - the climax's sequence building up, eased)
+        public float Come;            // (a bob: how far it's gone down to its deepest and held there - the shaft's owner coming in it, 0..1)
+        public bool Found, InReach, Leant;
+        public Vector3 Goal, Base, Entry;
+        public string Note = string.Empty;
     }
     private readonly Dictionary<(nint From, nint On), OralRun> oralRuns = new();
     private readonly List<(nint From, nint On)> oralScratch = new();
@@ -142,6 +149,19 @@ public sealed partial class Plugin {
         if(!LoggingOn || (DateTime.UtcNow - oralBobLogged).TotalSeconds < 1) return;
         oralBobLogged = DateTime.UtcNow;
         Log.Warning($"[oral] bob not leant: {why}");
+    }
+
+    // (the shaft's owner coming in the mouth: down to the bob's deepest in this long (s), back up to bobbing in this long after)
+    private const float OralComeDown = 0.4f, OralComeUp = 0.8f;
+    // (how much of the climax's sequence's speeding up a bob takes: half - up to about 1.4 times as fast)
+    private const float OralSeqShare = 0.5f;
+
+    /// <summary>Whether a shaft's owner is coming in what it's in right now - yours or anyone's (its throbs going, not shot out).</summary>
+    private bool ShaftComingInside(nint owner) {
+        if(SelfActor() is { } me && me.Address == owner) return ClimaxOn && cumSource == 0 && climaxInside;
+        var now = clock.Elapsed.TotalSeconds;
+        foreach(var o in otherClimaxes) if(o.Actor == owner && o.Inside && now - o.At < ClimaxLength) return true;
+        return false;
     }
 
     // (a bob starting with the mouth further off the shaft's base than this many of its lengths, and this far above it (m,
@@ -212,8 +232,12 @@ public sealed partial class Plugin {
             var (from, on) = key;
             var going = run.Frame == renderFrame;
             if(!ObjectAlive(from) || !ObjectAlive(on)) { oralRuns.Remove(key); continue; }
+            // (both far off or off the screen: not posed - picked up from nothing when they're seen again)
+            if(BothUnseen(from, on)) { run.Weight = 0f; if(!going) oralRuns.Remove(key); continue; }
             // (kissing: the kiss has the head; a Lalafell: none of it; one mouth, one at a time - the first)
+            run.Note = string.Empty;
             if(kissWeight.ContainsKey(on) || DrawnLalafell(on) || DrawnLalafell(from) || oralPosedOn.Contains(on)) {
+                run.Note = kissWeight.ContainsKey(on) ? "(let be: kissing)" : oralPosedOn.Contains(on) ? "(let be: the mouth's on another this frame)" : "(let be)";
                 // (let go meanwhile: eased back in after, not snapped back at full - a lick from nothing again, its lean's
                 // reach for her and all: it isn't posed meanwhile anyway)
                 run.Weight = run.Lick ? 0f : MathF.Max(0f, run.Weight - dt / (run.Kneel ? OralLickEase : OralEase));
@@ -223,8 +247,20 @@ public sealed partial class Plugin {
             try {
                 // where it is in it: on by as many a minute as set - the top of each lick (halfway round) passed, heard
                 var speed = run.Lick ? run.Set.LickSpeed : run.Set.BobSpeed;
+                // (a bob in the climax's sequence: a little faster as it builds up to coming - some of the speeding up the
+                // rest of it does - and a little slower resting after)
+                if(!run.Lick) {
+                    var sequenced = seqOralGroup;
+                    var wanted = Array.IndexOf(sequenced, from) >= 0 || Array.IndexOf(sequenced, on) >= 0 ? 1f + (seqOralPace - 1f) * OralSeqShare : 1f;
+                    run.Pace += (wanted - run.Pace) * MathF.Min(1f, dt / 0.3f);
+                    if(float.IsFinite(run.Pace)) speed *= run.Pace; else run.Pace = 1f;
+                }
+                // (a bob: the shaft's owner coming in the mouth - down to as deep as it's set to go, and held there while
+                // it lasts, the bob stopped; back to bobbing after)
+                if(!run.Lick) run.Come = Math.Clamp(run.Come + (ShaftComingInside(from) ? dt / OralComeDown : -dt / OralComeUp), 0f, 1f);
+                var held = run.Lick ? 0f : SmoothStep(run.Come);
                 var before = run.Phase / (2f * MathF.PI);
-                var after = before + dt * Math.Clamp(speed, 1f, 200f) / 60f;
+                var after = before + dt * Math.Clamp(speed, 1f, 200f) / 60f * (1f - held);
                 var topped = MathF.Floor(after - 0.5f) > MathF.Floor(before - 0.5f);
                 after -= MathF.Floor(after);
                 run.Phase = float.IsFinite(after) ? after * 2f * MathF.PI : 0f;
@@ -253,6 +289,7 @@ public sealed partial class Plugin {
                 }
                 // (eased in while it's going and in reach - out once it's over, or out of reach)
                 var want = going && found && inReach;
+                run.Found = found; run.InReach = inReach; run.Goal = goal; run.Leant = false;
                 if(!run.Lick && going && !(found && inReach)) OralBobLog(oralBobMiss);
                 run.Weight = Math.Clamp(run.Weight + (want ? 1f : -1f) * dt / (run.Lick || run.Kneel ? OralLickEase : OralEase), 0f, 1f);
                 if(run.Weight <= 0f && !going) { oralRuns.Remove(key); continue; }
@@ -276,6 +313,7 @@ public sealed partial class Plugin {
                     kissLickFresh = run.Lick && fresh;
                     leant = KissLean(on, goal, facing, w, Vector2.Zero, 1f, legs);
                 } finally { kissLegsLick = false; kissLegsPaced = false; kissBobStroke = Vector3.Zero; kissLegsAt = null; kissLickNod = Vector3.Zero; kissLickSway = 0f; kissLickFresh = false; }
+                run.Leant = leant;
                 if(!leant) {
                     if(!run.Lick && LoggingOn) OralBobLog($"the lean failed: {kissLeanMiss}");
                     run.Weight = 0f;
@@ -337,6 +375,7 @@ public sealed partial class Plugin {
     private unsafe bool OralBobGoal(nint from, nint on, OralRun run, bool fresh, out Vector3 goal, out bool inReach, out Vector3 legsAt, out Vector3 stroke, out Vector3 facing) {
         goal = legsAt = stroke = facing = default;
         inReach = false;
+        using var timing = Time("oral: bob goal");
         // (how long it is: as the bend last measured it - not bent yet, not known)
         if(!dpsShaftMetres.TryGetValue(from, out var length) || !(length > 0.01f) || !float.IsFinite(length)) { oralBobMiss = "the shaft not measured yet"; return false; }
         var pose = Pose(from, out _);
@@ -348,6 +387,7 @@ public sealed partial class Plugin {
         // the mouth now: where the shaft goes in, and where a lean puts the lips
         if(!DpsHoleWorld(on, 2, run.MouthHole, out var entry, out var way)) { oralBobMiss = "no mouth spot"; return false; }
         if(!KissMouthWorld(on, out var lips)) { oralBobMiss = "no lips"; return false; }
+        run.Base = baseAt; run.Entry = entry;
         var toEntry = entry - baseAt;
         var far = toEntry.Length();
         if(!float.IsFinite(far)) { oralBobMiss = "the mouth spot not finite"; return false; }
@@ -378,7 +418,9 @@ public sealed partial class Plugin {
         // (the middle of it: halfway between the two depths - the lean's, and the knees' when knelt for it. As deep as it
         // is now: between the two, eased at each end - the stroke, off that middle)
         var middle = length * 0.5f * (run.Set.BobFrom + run.Set.BobTo);
-        var depth = length * (run.Set.BobFrom + (run.Set.BobTo - run.Set.BobFrom) * (0.5f - 0.5f * MathF.Cos(run.Phase)));
+        var down = 0.5f - 0.5f * MathF.Cos(run.Phase);
+        down += (1f - down) * SmoothStep(run.Come);   // (the shaft's owner coming: all the way down the bob, held)
+        var depth = length * (run.Set.BobFrom + (run.Set.BobTo - run.Set.BobFrom) * down);
         goal = lips + (baseAt + along * (length - middle) - entry);
         stroke = -along * (depth - middle);
         facing = along;
@@ -407,6 +449,7 @@ public sealed partial class Plugin {
     /// her belly (world - a metre of hers).</summary>
     private unsafe bool OralLickGoal(nint from, OralRun run, out Vector3 goal, out Vector3 facing, out Vector3 along) {
         goal = facing = along = default;
+        using var timing = Time("oral: lick goal");
         var pose = Pose(from, out _);
         if(pose == null || pose->ModelInSync == 0 || pose->Skeleton == null || !Root(from, out var herAt, out var herTurn, out var herScale)) return false;
         var body = HandBody(from);

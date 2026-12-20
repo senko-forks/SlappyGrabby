@@ -121,12 +121,13 @@ public sealed partial class Plugin {
             if(hovered && inDps && ImGui.GetIO().MouseWheel != 0) {
                 DpsSpeedSet = MathF.Round((DpsSpeedSet + ImGui.GetIO().MouseWheel * 0.05f) * 20f) / 20f;
             }
-            var beating = ClimaxOn || SequenceOn || SoloSeqOn;
+            var titsT = GrabTitsHeartT;   // (your hands on someone else's breasts, the heart pressed: theirs - shown as your own would be)
+            var beating = ClimaxOn || SequenceOn || SoloSeqOn || titsT >= 0;
             var beat = beating ? 1f + 0.09f * MathF.Max(0f, MathF.Sin((float)(now - climaxAt) * 12f)) : 1f;
             Image(draw, "heart_base", centre, heart, 1f);
             // (an actor of yours controlled - Actor Controls: the heart's its own - orange, and saying so)
             var controlled = ActorControlOn;
-            Image(draw, "heart", centre, heart * (0.82f + 0.12f * heartGrow) * beat, cooling || idle ? 0.55f : 1f, controlled ? new Vector3(1f, 0.62f, 0.2f) : Vector3.One);
+            Image(draw, "heart", centre, heart * (0.82f + 0.12f * heartGrow) * beat, cooling || idle || titsT >= SoloBuild ? 0.55f : 1f, controlled ? new Vector3(1f, 0.62f, 0.2f) : Vector3.One);
             if(controlled) {
                 var font = ImGui.GetFont();
                 var size = MathF.Max(10f, heart * 0.135f);
@@ -142,6 +143,12 @@ public sealed partial class Plugin {
             }
             // (the wait after a group climax: a ring going round as it passes)
             var soloToCome = SoloSeqToCome;
+            if(soloToCome < 0f && titsT >= 0 && titsT < SoloBuild) soloToCome = 1f - (float)(titsT / SoloBuild);
+            if(titsT >= SoloBuild && !cooling) {
+                var left = (float)(1.0 - (titsT - SoloBuild) / Math.Max(SoloLength - SoloBuild, 0.1));
+                draw.PathArcTo(centre, heart * 0.52f, -MathF.PI / 2, -MathF.PI / 2 + MathF.Tau * left, 48);
+                draw.PathStroke(ImGui.GetColorU32(new Vector4(1f, 0.55f, 0.8f, 0.9f)), ImDrawFlags.None, 3f * scale);
+            }
             if(building || soloToCome >= 0f) {
                 // (pressed: a white ring running out as it builds - gone, you come)
                 var toCome = soloToCome >= 0f ? soloToCome : (float)Math.Clamp(1.0 - sinceStart / Math.Max(build, 0.1), 0, 1);
@@ -304,10 +311,9 @@ public sealed partial class Plugin {
         }
         ImGui.End();
         ImGui.PopStyleVar(3);
-        // (the solo climax: its beats - faces and moans, harder)
+        // Audio follows the actor's actual wave or pulse timing.
         while(soloBeatNext < soloBeats.Length && now >= soloAt + soloBeats[soloBeatNext]) {
             FaceDrive(me, 1f, 1);
-            moanNow.Enqueue(me);
             soloBeatNext++;
         }
     }
@@ -330,8 +336,10 @@ public sealed partial class Plugin {
         // (an actor of yours controlled: it comes - or whoever's in it; nothing of yours started, nothing sent)
         if(!Client.IsGPosing && HeartGposeActor() is var controlled and not 0) { GposeActorClimax(controlled, SelfActor()?.Address ?? 0, now); return; }
         if(inDps) { if(!SequenceOn && !ClimaxOn && now >= groupClimaxReadyAt) { SequenceStart(); climaxSyncCount++; } }
-        // (fingering yourself: built up to - SoloClimax.cs)
-        else if(SoloSeqOn || FingeringYourself()) SoloSeqStart();
+        // (fingering or stroking yourself: built up to - SoloClimax.cs)
+        // (your hands on someone else's breasts: they come - GrabTits.cs; theirs already coming: nothing - never yours instead)
+        else if(GrabbingTits && grabTitsOf != (SelfActor()?.Address ?? 0)) GrabTitsClimax();
+        else if(SoloSeqOn || OnYourself()) SoloSeqStart();
         else if(!ClimaxOn) { ClimaxStart(); if(ClimaxOn) CountClimax(); }   // (the big heart: a climax for the stats)
     }
 

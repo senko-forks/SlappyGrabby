@@ -120,7 +120,16 @@ public sealed partial class Plugin {
     /// <summary>An ear / tail / the lock of hair being pulled as a line (model space), base to tip (see ChainLine).</summary>
     private unsafe bool LooseLine(nint actor, ZoneDef zone, List<Vector3> points) {
         points.Clear();
-        return LooseChain(actor, zone, out var pose, out var links, out _) && ChainLine(pose, links, zone.Kind, points);
+        return LooseChain(actor, zone, out var pose, out var links, out _) && ChainLineShown(actor, pose, links, zone.Kind, points);
+    }
+
+    /// <summary>ChainLine where it's drawn: off the bone update, a crouched one's hair / ears moved with their head and a
+    /// tail with their hips (the game's pose has them standing - CrouchShown).</summary>
+    private unsafe bool ChainLineShown(nint actor, hkaPose* pose, List<int> links, ZoneKind kind, List<Vector3> points) {
+        if(!ChainLine(pose, links, kind, points)) return false;
+        var part = kind == ZoneKind.Tail ? CrouchShiftHips : CrouchShiftHead;
+        for(var i = 0; i < points.Count; i++) points[i] = CrouchShown(actor, points[i], part);
+        return true;
     }
 
     /// <summary>A chain as a line (model space), base to tip: through its links' joints and on past the last one to about
@@ -153,7 +162,10 @@ public sealed partial class Plugin {
         return at + SafeNormal(-Vector3.UnitY * 0.85f + SafeNormal(away, Vector3.Zero) * 0.5f, -Vector3.UnitY) * 0.1f;
     }
 
-    /// <summary>The point that far along a line (0 base .. 1 tip) and which way the line runs there.</summary>
+    /// <summary>The point that far along a line (0 base .. 1 tip) and which way the line runs there - turning smoothly
+    /// from one piece's way to the next's round each joint (at a joint itself, halfway between): a spot right on one (the
+    /// tail dragged by its D bone) had which piece it was on decided by rounding, frame to frame, and the hand holding it
+    /// flipped ~55° back and forth with it.</summary>
     private static bool AlongLine(List<Vector3> points, float t, out Vector3 at, out Vector3 dir, out float total) {
         at = dir = default;
         total = 0;
@@ -163,12 +175,28 @@ public sealed partial class Plugin {
         for(var i = 1; i < points.Count; i++) {
             var piece = Vector3.Distance(points[i - 1], points[i]);
             if(want > piece && i < points.Count - 1) { want -= piece; continue; }
-            dir = SafeNormal(points[i] - points[i - 1], Vector3.UnitY);
-            at = points[i - 1] + dir * MathF.Min(want, piece);
+            var way = SafeNormal(points[i] - points[i - 1], Vector3.UnitY);
+            var u = MathF.Min(want, piece);
+            at = points[i - 1] + way * u;
+            dir = way;
+            // (near the joint before this piece: partway toward the piece before; near the one after: toward the next)
+            if(i > 1) {
+                var before = Vector3.Distance(points[i - 2], points[i - 1]);
+                var blend = JointBlend * MathF.Min(piece, before);
+                if(blend > 1e-6f && u < blend)
+                    dir = SafeNormal(Vector3.Lerp(way, SafeNormal(points[i - 1] - points[i - 2], way), 0.5f * (1 - u / blend)), way);
+            }
+            if(i < points.Count - 1) {
+                var after = Vector3.Distance(points[i], points[i + 1]);
+                var blend = JointBlend * MathF.Min(piece, after);
+                if(blend > 1e-6f && piece - u < blend)
+                    dir = SafeNormal(Vector3.Lerp(dir, SafeNormal(points[i + 1] - points[i], way), 0.5f * (1 - (piece - u) / blend)), way);
+            }
             return true;
         }
         return false;
     }
+    private const float JointBlend = 0.3f;   // (of the shorter piece either side of a joint: how far round it the way turns)
 
     /// <summary>The spot on an ear / the tail nearest a point (world) - where a hand reaching from there takes it -
     /// as how far along it (kept off the very base and tip) and where that is (world).</summary>
@@ -201,13 +229,19 @@ public sealed partial class Plugin {
     /// <summary>A hand on an ear / the tail (UI thread): where it holds it (that far along it, as it's drawn now -
     /// bent and swinging) and which way it runs there. (Also from the bone update, once it's bent: see ApplyHandSet.)
     /// Not found for a moment: the last one kept (half a second) - not the hand's other frame for a frame (it flipped).</summary>
-    private void LooseGripFromPose(HandHold hold) {
+    private unsafe void LooseGripFromPose(HandHold hold) {
         var zone = ZoneDef.All[hold.Zone];
         var line = new List<Vector3>();
-        if(!LooseLine(hold.Actor, zone, line) || !AlongLine(line, hold.GripT, out var at, out var dir, out var total) ||
-            !Root(hold.Actor, out var rootAt, out var rootTurn, out var rootScale)) {
+        if(!LooseChain(hold.Actor, zone, out var pose, out var links, out var names) || !ChainLineShown(hold.Actor, pose, links, zone.Kind, line) ||
+            !AlongLine(line, hold.GripT, out var at, out var dir, out var total) || !Root(hold.Actor, out var rootAt, out var rootTurn, out var rootScale)) {
             if((DateTime.UtcNow - hold.LooseAt).TotalSeconds > 0.5) hold.Loose = false;
             return;
+        }
+        // (the tail: the middle of its skin there, off the bones' line, and how thick it is - TailFit.cs)
+        hold.TailFitRadius = float.NaN;
+        if(zone.Kind == ZoneKind.Tail && TailFitNow(hold.Actor, pose, links, names, hold.GripT, out var fitOffset, out var fitRadius)) {
+            at += fitOffset;
+            hold.TailFitRadius = fitRadius * rootScale.Y;
         }
         hold.GripPointWorld = rootAt + Vector3.Transform(at * rootScale, rootTurn);
         hold.ShaftDirWorld = SafeNormal(Vector3.Transform(dir, rootTurn), Vector3.UnitY);
@@ -327,7 +361,7 @@ public sealed partial class Plugin {
     /// game posed it, bent by the whole wanted bend at once; nudged a bit every frame until it lands right.) Let go,
     /// it eases back (and swings).</summary>
     private unsafe void UpdateReach(nint actor, BoneSpring driver, LooseSim sim, List<int> links,
-        Dictionary<int, hkQsTransformf> starts, hkaPose* pose, float maxAngle, float dt) {
+        Dictionary<int, hkQsTransformf> starts, hkaPose* pose, float maxAngle, float dt, string[]? names) {
         var zone = Array.IndexOf(ZoneDef.All, driver.Zone);
         var hold = zone >= 0 ? HandOn(actor, zone) : null;
         if(hold is { Weight: <= 0 }) hold = null;
@@ -365,6 +399,11 @@ public sealed partial class Plugin {
         else line.Add(line[^1] + (line[^1] - line[^2]) * 0.6f);
         var pivot = line[0];
         if(!AlongLine(line, along, out var restSpot, out _, out _)) return;
+        // (a held tail: the middle of its skin there, not the bones' line - it's that the hand holds (LooseGripFromPose), so
+        // it's that that's brought to the hand; not while the mouse drags it)
+        var restOffset = Vector3.Zero;
+        var fitted = !dragged && driver.Zone.Kind == ZoneKind.Tail && TailFitBent(actor, links, names, starts, along, null, out restOffset);
+        restSpot += restOffset;
         // where the spot should be: where the mouse drags it (else as it is) - and held in a hand, if that's too far from
         // you, toward you to a comfortable reach
         var wanted = dragged ? drag.To : restSpot;
@@ -376,6 +415,7 @@ public sealed partial class Plugin {
         var bend = BoneSpring.SoftLimit(driver.Turn + sim.Reach, maxAngle);
         var bent = BentLine(line, bend);
         if(!AlongLine(bent, along, out var spotNow, out _, out _)) return;
+        if(fitted && TailFitBent(actor, links, names, starts, along, bend, out var bentOffset)) spotNow += bentOffset;
         var missing = FromTo(spotNow - pivot, wanted - pivot);
         var angle = 2 * MathF.Acos(Math.Clamp(missing.W, -1, 1));
         if(angle > MathF.PI) angle -= 2 * MathF.PI;
@@ -385,6 +425,46 @@ public sealed partial class Plugin {
         var step = Math.Clamp(dt * (dragged ? 14 : 8), 0, 1) * (hold?.Weight ?? (dragged && drag.Pair ? pairHold?.Weight ?? 0 : 1));
         sim.Reach = BoneSpring.Limit(sim.Reach + Vector3.Normalize(axis) * angle * step, maxAngle * 1.2f);
     }
+
+    /// <summary>A tail in a hand of yours, held far enough off: how taut it's pulled (0 slack .. 1 straight, eased in and
+    /// out with the hand), toward where (your shoulder, the tail's model space) and up to which link (the last whose piece
+    /// of the line leads to the hand's spot). Slack - you're close, the tail would have to fold - it's held as it hangs.
+    /// Not while the mouse drags it around, nor a pair's hand (theirs pulls it to where they have it: RemoteHands.cs).</summary>
+    private unsafe float TautTail(nint actor, BoneSpring driver, int zone, List<int> links, Dictionary<int, hkQsTransformf> posed,
+        out Vector3 toward, out int upTo) {
+        toward = default; upTo = -1;
+        if(driver.Zone.Kind != ZoneKind.Tail || zone < 0 || links.Count < 2) return 0;
+        if(looseDrag.TryGetValue((actor, driver.Zone.Name), out var mouse) && !mouse.Pair) return 0;
+        HandHold? hold = null;
+        foreach(var h in hands)
+            if(h is { Finger: false } && h.Actor == actor && h.Zone == zone && h.Weight > 0 && (hold == null || h.Weight > hold.Weight)) hold = h;
+        if(hold == null || SelfActor() is not { } self || !Root(actor, out var tAt, out var tTurn, out var tScale) ||
+           !Root(self.Address, out var mAt, out var mTurn, out var mScale)) return 0;
+        if(!ModelPoint(self.Address, HandBody(self.Address), $"j_ude_a_{SideName[hold.Side]}", out var shoulder)) return 0;
+        toward = Vector3.Transform(mAt + Vector3.Transform(shoulder * mScale, mTurn) - tAt, Quaternion.Inverse(tTurn)) / tScale;
+        // (the line's pieces - their lengths don't change, however it's turned - and how far along them the hand is)
+        var line = new List<Vector3>(links.Count + 1);
+        foreach(var link in links) line.Add(ToVector(posed[link].Translation));
+        line.Add(line[^1] + (line[^1] - line[^2]) * 0.6f);
+        var total = 0f;
+        for(var i = 1; i < line.Count; i++) total += Vector3.Distance(line[i - 1], line[i]);
+        var spot = total * hold.GripT;
+        var run = 0f;
+        upTo = 0;
+        for(var i = 1; i < line.Count; i++) {
+            run += Vector3.Distance(line[i - 1], line[i]);
+            upTo = i - 1;
+            if(run >= spot) break;
+        }
+        // (the piece past the last link carries on the last one's line: turning the link before it lines it up too)
+        upTo = Math.Min(upTo, links.Count - 2);
+        // taut once the tail up to the hand, pulled straight, still leaves your arm room (TautArmLeast of the way to the
+        // shoulder); eased in over TautEase - no snap from hanging to straight
+        var slack = Vector3.Distance(toward, line[0]) - spot - TautArmLeast / MathF.Max(tScale.Y, 0.01f);
+        var tautness = Math.Clamp(slack / (TautEase / MathF.Max(tScale.Y, 0.01f)), 0, 1);
+        return SmoothStep(tautness) * SmoothStep(hold.Weight);
+    }
+    private const float TautArmLeast = 0.2f, TautEase = 0.15f;   // (m: the hand at least this far off your shoulder; over this much more, all taut)
 
     /// <summary>A line bent by a whole bend shared evenly between its joints (each turning what comes after it).</summary>
     private static List<Vector3> BentLine(List<Vector3> line, Vector3 bend) {
@@ -446,18 +526,25 @@ public sealed partial class Plugin {
         sim.Pose = (nint)pose;
         sim.Under = under;
         // held: its own animation (a tail's sway) stops - it stays as it was when taken, still moving with the body
+        // (a hand on it holds it, the mouse's or not: a hand kept after the button's let go - locked, a tail you drag them by,
+        // a pair's - left its own sway playing, and the hand chased it back and forth)
+        var zoneIndex = Array.IndexOf(ZoneDef.All, driver.Zone);
+        var held = driver.Held || zoneIndex >= 0 && (HandOn(actor, zoneIndex) is { Weight: > 0 } || PairHandOn(actor, zoneIndex) is { Weight: > 0 });
         var poseAddr = (nint)pose;
         var pinned = Pin(under, starts, b => b >= 0 && b < count ? parents[b] : -1, p => {
             if(p < 0 || p >= count) return null;
             var pb = BoneAt(((hkaPose*)poseAddr), p, hkaPose.PropagateOrNot.DontPropagate);
             return pb == null ? null : *pb;
-        }, driver.Held, dt, ref sim.PinLocal, ref sim.PinWeight);
+        }, held, dt, ref sim.PinLocal, ref sim.PinWeight);
         foreach(var b in under) result[b] = pinned[b];
         var maxAngle = driver.Zone.MaxAngle * MathF.PI / 180;
-        UpdateReach(actor, driver, sim, links, pinned, pose, maxAngle, dt);
+        // a tail in your hand, far enough off: pulled straight from its base to the hand (below) - not bent to meet it
+        var taut = TautTail(actor, driver, zoneIndex, links, pinned, out var tautToward, out var tautUpTo);
+        if(taut > 0) sim.Reach *= MathF.Exp(-dt * 6);
+        else UpdateReach(actor, driver, sim, links, pinned, pose, maxAngle, dt, names);
         var bend = BoneSpring.SoftLimit(driver.Turn + sim.Reach, maxAngle);
         var still = StepLoose(sim, bend, driver.Zone.Kind, maxAngle, dt);
-        var settled = !driver.Held && driver.Resting && still && sim.Reach.LengthSquared() < 1e-6f && sim.PinWeight <= 0;
+        var settled = !held && taut <= 0 && driver.Resting && still && sim.Reach.LengthSquared() < 1e-6f && sim.PinWeight <= 0;
         if(!settled) {
             for(var i = 0; i < links.Count; i++) {
                 var joint = sim.Angle[i] - (i > 0 ? sim.Angle[i - 1] : Vector3.Zero);
@@ -466,6 +553,19 @@ public sealed partial class Plugin {
                 var link = links[i];
                 var pivot = ToVector(result[link].Translation);
                 foreach(var b in under) if(Below(b, link)) result[b] = Moved(result[b], pivot, pivot, turn, 1);
+            }
+            // pulled taut: each link from the base up to the hand's spot turned to point straight at your shoulder - the
+            // spot lands on that line, as far out as the tail's that long; what's past the hand hangs on from it as it swings.
+            // The hand goes to that spot: it's where their hips and your shoulder put it, nothing of the tail's own swing
+            if(taut > 0) {
+                var basePos = ToVector(result[links[0]].Translation);
+                var way = SafeNormal(tautToward - basePos, Vector3.UnitZ);
+                for(var i = 0; i <= tautUpTo; i++) {
+                    var link = links[i];
+                    var pivot = ToVector(result[link].Translation);
+                    var turn = Quaternion.Slerp(Quaternion.Identity, FromTo(ToVector(result[links[i + 1]].Translation) - pivot, way), taut);
+                    foreach(var b in under) if(Below(b, link)) result[b] = Moved(result[b], pivot, pivot, turn, 1);
+                }
             }
         }
         foreach(var b in under) {
@@ -513,6 +613,7 @@ public sealed partial class Plugin {
     private readonly System.Collections.Concurrent.ConcurrentDictionary<nint, HairSet> hairSets = new();       // (asked from the bone update too)
     private readonly System.Collections.Concurrent.ConcurrentDictionary<nint, string> hairPicked = new();     // whose hair: the lock being pulled
     private static readonly int HairZone = Array.FindIndex(ZoneDef.All, z => z.Kind == ZoneKind.Hair);
+    private (nint Actor, string Key, float Along)? hairAim;   // (the hair mesh under the mouse: the lock and spot HairSpot gives - see HairTarget)
 
     private static bool HairBone(string name) => name.StartsWith("j_kami", StringComparison.Ordinal) || name.StartsWith("j_ex_h", StringComparison.Ordinal);
 
@@ -655,6 +756,19 @@ public sealed partial class Plugin {
         hairPicked.TryRemove(actor, out _);
     }
 
+    private static readonly int TailZone = Array.FindIndex(ZoneDef.All, z => z.Kind == ZoneKind.Tail);
+
+    /// <summary>A hand on their tail (yours, a pair's, GPose's - out of reach for now too).</summary>
+    private bool HandOnTail(nint actor) {
+        bool On(HandHold? h) => h != null && !h.Releasing && h.Actor == actor && h.Zone == TailZone;
+        foreach(var h in hands) if(On(h)) return true;
+        foreach(var remote in remotes.Values) foreach(var h in remote.Hands) if(On(h)) return true;
+        try {
+            foreach(var set in gposeHands.Values) foreach(var h in set) if(On(h)) return true;
+        } catch(InvalidOperationException) { }   // (changed under us this frame)
+        return false;
+    }
+
     /// <summary>A pair's hand on this part.</summary>
     private HandHold? PairHandOn(nint actor, int zone) {
         foreach(var remote in remotes.Values)
@@ -683,11 +797,64 @@ public sealed partial class Plugin {
         var best = float.MaxValue;
         var line = new List<Vector3>();
         foreach(var chain in HairChains(actor)) {
-            if(!ChainLine((hkaPose*)chain.Pose, chain.Links, ZoneKind.Hair, line)) continue;
+            if(!ChainLineShown(actor, (hkaPose*)chain.Pose, chain.Links, ZoneKind.Hair, line)) continue;
             for(var k = 0; k <= 10; k++)
                 if(AlongLine(line, k / 10f, out var at, out _, out _) && Vector3.DistanceSquared(at, spot) < best) { best = Vector3.DistanceSquared(at, spot); key = chain.Key; }
         }
         return key;
+    }
+
+    /// <summary>The lock a point of the hair mesh hangs from, and how far along it: the lock it's weighted to most (of
+    /// two about as much: the one passing nearer it, as posed now). None weighted to it - hair on the head bone only, the
+    /// crown: none (a hand rests there). With a hand on their hair already, only that lock.</summary>
+    private readonly Dictionary<string, float> hairVertexWeights = new();   // (HairAtVertex's: kept, not made each frame the mouse is on hair)
+    private readonly List<Vector3> hairVertexLine = new();
+    private unsafe bool HairAtVertex(nint actor, int vertex, out string key, out float along) {
+        key = string.Empty; along = 0.6f;
+        if(!skins.TryGetValue(actor, out var cloud) || !cloud.Done || vertex < 0 || vertex >= cloud.Vertices.Count) return false;
+        var v = cloud.Vertices[vertex];
+        if(v.Area != TouchArea.Hair) return false;
+        var pose = Pose(actor, out _);
+        if(pose == null || !SkinPointNow(BodyFor(actor), pose, cloud, v, out var spot, out _)) return false;
+        var weighted = hairVertexWeights;
+        weighted.Clear();
+        for(var k = 0; k < v.Bones.Length && k < v.Weights.Length; k++)
+            if(v.Weights[k] > 0 && v.Bones[k] >= 0 && v.Bones[k] < cloud.BoneNames.Count && HairBone(cloud.BoneNames[v.Bones[k]]))
+                weighted[cloud.BoneNames[v.Bones[k]]] = weighted.GetValueOrDefault(cloud.BoneNames[v.Bones[k]]) + v.Weights[k];
+        if(weighted.Count == 0) return false;
+        var only = hairPicked.TryGetValue(actor, out var pickedKey) && HandOnHairBut(actor, null) ? pickedKey : null;
+        const float AboutAsMuch = 0.1f;   // (weight: two locks this close in it - the nearer one)
+        var bestWeight = 0f;
+        var best = float.MaxValue;
+        var line = hairVertexLine;
+        foreach(var chain in HairChains(actor)) {
+            if(only != null && chain.Key != only) continue;
+            var weight = 0f;
+            foreach(var name in chain.Names) weight += weighted.GetValueOrDefault(name);
+            if(weight <= 0.05f || weight < bestWeight - AboutAsMuch) continue;
+            if(!ChainLineShown(actor, (hkaPose*)chain.Pose, chain.Links, ZoneKind.Hair, line)) continue;
+            var total = 0f;
+            for(var k = 1; k < line.Count; k++) total += Vector3.Distance(line[k - 1], line[k]);
+            if(total < 1e-4f) continue;
+            // (the spot on it nearest the point)
+            float nearest = float.MaxValue, nearAlong = 0.6f, sofar = 0f;
+            for(var k = 1; k < line.Count; k++) {
+                var span = line[k] - line[k - 1];
+                var piece = span.Length();
+                var s = piece > 1e-6f ? Math.Clamp(Vector3.Dot(spot - line[k - 1], span) / (piece * piece), 0f, 1f) : 0f;
+                var distance = Vector3.Distance(spot, line[k - 1] + span * s);
+                if(distance < nearest) { nearest = distance; nearAlong = Math.Clamp((sofar + piece * s) / total, 0.1f, 1f); }
+                sofar += piece;
+            }
+            // (weighted to it clearly more: this one; about as much: the nearer)
+            if(weight > bestWeight + AboutAsMuch || nearest < best) {
+                bestWeight = MathF.Max(bestWeight, weight);
+                best = nearest;
+                key = chain.Key;
+                along = nearAlong;
+            }
+        }
+        return key.Length > 0;
     }
 
     /// <summary>Hair's circle: the spot on a lock nearest the mouse, if it's within <paramref name="radius"/> (world) of it
@@ -701,9 +868,18 @@ public sealed partial class Plugin {
         if(chains.Count == 0 || !Root(actor, out var rootAt, out var rootTurn, out var rootScale)) return false;
         var picked = hairPicked.TryGetValue(actor, out var pickedKey) ? chains.Find(c => c.Key == pickedKey) : null;
         var line = new List<Vector3>();
+        // (the hair mesh under the mouse told the lock and how far along: that spot of it)
+        if(!held && hairAim is { } aim && aim.Actor == actor) {
+            var aimed = chains.Find(c => c.Key == aim.Key);
+            if(aimed == null || !ChainLineShown(actor, (hkaPose*)aimed.Pose, aimed.Links, ZoneKind.Hair, line) || !AlongLine(line, aim.Along, out at, out dir, out var aimLength)) return false;
+            key = aimed.Key;
+            along = aim.Along;
+            lever = aimLength * along;
+            return true;
+        }
         if(held) {
             var chain = picked ?? chains[0];
-            if(!ChainLine((hkaPose*)chain.Pose, chain.Links, ZoneKind.Hair, line) || !AlongLine(line, along, out at, out dir, out var length)) return false;
+            if(!ChainLineShown(actor, (hkaPose*)chain.Pose, chain.Links, ZoneKind.Hair, line) || !AlongLine(line, along, out at, out dir, out var length)) return false;
             key = chain.Key;
             lever = length * along;
             return true;
@@ -713,7 +889,7 @@ public sealed partial class Plugin {
         var found = new List<(HairChain Chain, float Along, Vector3 At, Vector3 Dir, float Lever, float Score, float Depth)>();
         foreach(var chain in chains) {
             if(only != null && chain != only) continue;
-            if(!ChainLine((hkaPose*)chain.Pose, chain.Links, ZoneKind.Hair, line)) continue;
+            if(!ChainLineShown(actor, (hkaPose*)chain.Pose, chain.Links, ZoneKind.Hair, line)) continue;
             var total = 0f;
             for(var k = 1; k < line.Count; k++) total += Vector3.Distance(line[k - 1], line[k]);
             if(total < 1e-4f) continue;

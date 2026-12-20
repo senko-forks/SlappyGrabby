@@ -38,13 +38,17 @@ public sealed partial class Plugin {
     private float seqFrame;                                          // (held: where - frames)
     private float seqHoldFrom, seqHoldTo;                            // (sliding into the hold: from where to where)
     private int seqFrames = 1;
-    private nint seqGiver, seqTaker;     // (coming: who's giving it and who's taking it - their faces and moans on its beats)
+    private readonly HashSet<nint> seqGivers = new(), seqTakers = new();
     private double seqCameAt = -1;
     private int seqBeatTaker, seqBeatGiver;
     private double seqStrainAt;
     private readonly double[] seqThrobs = { 0.15, 0.85, 1.6, 2.4, 3.3, 4.3 };
 
     internal bool SequenceOn => seqAt >= 0;
+    // (the bob's pace in it: how much faster than when it started (slower, resting) - and whose chain it plays; read by the
+    // bone update)
+    private volatile float seqOralPace = 1f;
+    private volatile nint[] seqOralGroup = Array.Empty<nint>();
     // (watching: a DPS near you that you're not in - a pair in it pressed the heart. Played here as they play it - its
     // speeding up, held deep and pumping - nobody here coming with it: theirs come from their own plugins)
     private nint seqLead;
@@ -71,6 +75,8 @@ public sealed partial class Plugin {
         seqAt = -1;
         seqPart = -1;
         seqCameAt = -1;
+        seqOralPace = 1f;
+        seqOralGroup = Array.Empty<nint>();
         moanPace = 1f;
         moanPaced.Clear();
         // (each played on at its own speed again - only what's still playing)
@@ -131,8 +137,8 @@ public sealed partial class Plugin {
         if(part >= TestSequence.Length) { SequenceStop(); if(LoggingOn) Log.Debug("[climax] sequence done"); return; }
         var p = TestSequence[part];
         var into = t - partStart;
-        SequenceMood(who, p, part, now);
         var group = TimelineGroup(who);
+        SequenceMood(group, p, now);
         // (only what plays this animation - the same length as it; the face's and the ears' own little ones left alone,
         // they came apart from the head held at another time)
         var controls = new List<nint>();
@@ -162,13 +168,19 @@ public sealed partial class Plugin {
                 seqFrame = frameNow;
                 if(p.Mode == 2) {
                     seqCameAt = now; seqBeatTaker = 0; seqBeatGiver = 0;
-                    seqGiver = seqTaker = 0;
-                    var me0 = SelfActor()?.Address ?? 0;
-                    // (a mouth on her pussy: the licker's the one giving it, she's taking it)
-                    foreach(var (from, on, which, _) in dpsNow) if(from == me0 || on == me0 || LocalOne(from) || LocalOne(on)) { (seqGiver, seqTaker) = OralLicked(from, on, which) || HandFingers(from, on, which) ? (on, from) : (from, on); break; }
+                    seqGivers.Clear();
+                    seqTakers.Clear();
+                    foreach(var (from, on, which, _) in dpsNow) {
+                        var reversed = OralLicked(from, on, which) || HandFingers(from, on, which);
+                        var (giver, taker) = reversed ? (on, from) : (from, on);
+                        if(moanPaced.Contains(giver)) seqGivers.Add(giver);
+                        if(moanPaced.Contains(taker)) seqTakers.Add(taker);
+                    }
+                    seqGivers.ExceptWith(seqTakers);
+                    foreach(var actor in seqGivers) moanPeaks.Enqueue((actor, now, false));
+                    foreach(var actor in seqTakers) moanPeaks.Enqueue((actor, now, true));
                     // (the climax with it: the shots if it's yours going in, the spasms if it's in you)
                     if(SequenceWatching) {   // (watched: the giver and taker of theirs - nobody here comes)
-                        foreach(var (from, on, which, _) in dpsNow) if(from == who || on == who) { (seqGiver, seqTaker) = OralLicked(from, on, which) || HandFingers(from, on, which) ? (on, from) : (from, on); break; }
                         goto held;
                     }
                     var me = SelfActor()?.Address ?? 0;
@@ -217,6 +229,9 @@ public sealed partial class Plugin {
                 _ => (Climb(p.From), Climb(p.To)),
             };
             var speed = from + (to - from) * (ease * ease * (3 - 2 * ease));
+            // (a mouth bobbing on a shaft in it: paced by it too, against where it started - Oral.cs)
+            seqOralPace = seqBase > 0.01f && float.IsFinite(speed) ? speed / seqBase : 1f;
+            seqOralGroup = group.ToArray();
             foreach(var pointer in controls) {
                 var c = (hkaDefaultAnimationControl*)pointer;
                 var own = seqSpeeds.TryGetValue(pointer, out var s) ? s : 1f;
@@ -261,11 +276,9 @@ public sealed partial class Plugin {
 
     /// <summary>The faces and moans going with it: how far gone, how often they moan - and, coming, a face and a moan on
     /// each beat: the taker's on each of their waves, the giver's on each throb.</summary>
-    private void SequenceMood(nint who, SeqPart p, int part, double now) {
-        var partner = TimelinePartner(who);
+    private void SequenceMood(List<nint> group, SeqPart p, double now) {
         moanPaced.Clear();
-        moanPaced.Add(who);
-        if(partner != 0) moanPaced.Add(partner);
+        moanPaced.UnionWith(group);
         moanPace = p.Moans;
         foreach(var actor in moanPaced) FaceDrive(actor, p.Mood);
         // (about to: strained, now and then)
@@ -274,12 +287,12 @@ public sealed partial class Plugin {
         var since = now - seqCameAt;
         // (the taker: on each wave - as the spasms have them)
         while(seqBeatTaker < ReceiverWaves.Length && since >= ReceiverBuild + ReceiverWaves[seqBeatTaker]) {
-            if(seqTaker != 0) { FaceDrive(seqTaker, 1f, 1); if(ReceiverWaveStrength[seqBeatTaker] > 0.3f) moanNow.Enqueue(seqTaker); }
+            foreach(var actor in seqTakers) if(moanPaced.Contains(actor)) FaceDrive(actor, 1f, 1);
             seqBeatTaker++;
         }
         // (the giver: on each throb)
         while(seqBeatGiver < ClimaxPulses.Length && since >= ClimaxPulses[seqBeatGiver]) {
-            if(seqGiver != 0) { FaceDrive(seqGiver, 1f, 1); if(seqBeatGiver % 2 == 0) moanNow.Enqueue(seqGiver); }
+            foreach(var actor in seqGivers) if(moanPaced.Contains(actor)) FaceDrive(actor, 1f, 1);
             seqBeatGiver++;
         }
         // (resting: the glow after, once)
@@ -298,7 +311,7 @@ public sealed partial class Plugin {
             ImGui.TextUnformatted($"{SequencePartName}   ({clock.Elapsed.TotalSeconds - seqAt:0.0} / {total:0} s)");
         } else {
             if(ImGui.Button("Play the test sequence")) SequenceStart();
-            if(ImGui.IsItemHovered()) ImGui.SetTooltip("This loop, at other speeds: slow, building, hard, bursts, flat out - held deep to come, rest, back at it.");
+            if(ImGui.IsItemHovered()) PluginTip.Text("This loop, at other speeds: slow, building, hard, bursts, flat out - held deep to come, rest, back at it.");
             if(!recorded) { ImGui.SameLine(); ImGui.TextDisabled("(record it first for the deep hold)"); }
         }
     }

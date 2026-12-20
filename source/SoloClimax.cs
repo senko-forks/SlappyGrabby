@@ -21,7 +21,7 @@ public sealed partial class Plugin {
     private sealed class SoloRun {
         public double At;
         public bool SpasmOnly;        // (no build-up: only the body coming - your copy's, in a climax with you)
-        public int WaveNext, FaceWave;
+        public int FaceWave;
         public double StrainAt;
         public bool Rested;
     }
@@ -45,6 +45,9 @@ public sealed partial class Plugin {
         foreach(var (from, on, _, finger) in handStrokesNow) if(from == me && on == me && finger) return true;
         return false;
     }
+
+    /// <summary>Your own hand on you now - fingering or stroking: your climax is built up to.</summary>
+    internal bool OnYourself() => FingeringYourself() || StrokingYourself() || GrabbedTitsNow(SelfActor()?.Address ?? 0);
 
     internal bool SoloSeqStart() {
         if(SelfLalafell || SelfActor() == null || SoloSeqOn || ClimaxOn || ReceiverClimaxOn || SequenceOn || Client.IsGPosing) return false;
@@ -106,12 +109,15 @@ public sealed partial class Plugin {
         if(SoloSeqOn) {
             var t = now - soloMine.At;
             // (the hand taken away before you came - or the plugin off: over)
-            if(me == 0 || !config.Enabled || (!soloMineCame && t > 0.5 && !FingeringYourself())) SoloSeqStop();
+            if(me == 0 || !config.Enabled || (!soloMineCame && t > 0.5 && !OnYourself())) SoloSeqStop();
             else {
                 if(!soloMineCame && t >= SoloBuild) {
                     soloMineCame = true;
-                    ReceiverClimaxStart();
-                    if(MeHasPenis) ClimaxStart();   // (a shaft too - fingering your butthole: it shoots)
+                    // (fingered - or no shaft: your body comes; a shaft stroked or with your fingers in you: it shoots)
+                    // (your breasts played with, nothing else: your body comes - and the milk, if it's on)
+                    var shaftWorked = StrokingYourself() || FingeringYourself();
+                    if(FingeringYourself() || !MeHasPenis || !shaftWorked) ReceiverClimaxStart();
+                    if(MeHasPenis && shaftWorked) ClimaxStart();
                     CountClimax();
                 }
                 SoloMood(me, soloMine, t, now);
@@ -192,11 +198,11 @@ public sealed partial class Plugin {
             var t = now - run.At;
             if(t < 0) continue;
             var set = RemoteFor(actor)?.Hands;
-            if(run.SpasmOnly) { if(t < ReceiverLength) ReceiverBody(actor, set, t, ref run.WaveNext, false); continue; }
+            if(run.SpasmOnly) { if(t < ReceiverLength) ReceiverBody(actor, set, t, false); continue; }
             if(t >= SoloLength) continue;
             SoloBuildBody(actor, set, t);
             var coming = t - SoloBuild;
-            if(coming >= 0 && coming < ReceiverLength) ReceiverBody(actor, set, coming, ref run.WaveNext, false);
+            if(coming >= 0 && coming < ReceiverLength) ReceiverBody(actor, set, coming, false);
         }
     }
 
@@ -238,6 +244,7 @@ public sealed partial class Plugin {
         foreach(var (upper, lower, end, side) in ReceiverLimbs)
             if(side < 0 && Read(pose, BoneIndex(body, pose, end), out var endAt, out var endTurn)) feet.Add((upper, lower, end, endAt, endTurn));
         var follow = HipsFollowers(actor, body, pose, handSet);
+        climaxMoved.Add(actor);
         // the rocking: from a little under once a second to over twice, as it builds - stopping as it hits
         var ts = (float)t;
         var tb = (float)Math.Min(t, SoloBuild);
