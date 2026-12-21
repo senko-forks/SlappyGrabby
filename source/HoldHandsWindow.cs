@@ -133,11 +133,13 @@ public sealed partial class Plugin {
         var partner = HandPartner();
         int sideKind = NudgeKind(partner, false), faceKind = NudgeKind(partner, true);
         Vector3 left = HoldNudge(0, sideKind), right = HoldNudge(1, sideKind), face = HoldNudge(2, faceKind);
-        return FormattableString.Invariant($",\"hn\":[{left.X:0.###},{left.Z:0.###},{right.X:0.###},{right.Z:0.###},{face.X:0.###},{face.Z:0.###},{holdNudgeAt:0.###}]");
+        // ("hnd": "hn" is who your hands just said no to, too - sent after this, it was the one read)
+        return FormattableString.Invariant($",\"hnd\":[{left.X:0.###},{left.Z:0.###},{right.X:0.###},{right.Z:0.###},{face.X:0.###},{face.Z:0.###},{holdNudgeAt:0.###}]");
     }
 
     private static void ReceiveHoldNudge(RemotePlayer remote, System.Text.Json.JsonElement d) {
-        if(!d.TryGetProperty("hn", out var list) || list.ValueKind != System.Text.Json.JsonValueKind.Array || list.GetArrayLength() != 7) { remote.HoldNudges = null; remote.HoldNudgeAt = 0; return; }
+        // (an older version sends them as "hn": seven numbers there - the hands' "no" is names)
+        if(!(d.TryGetProperty("hnd", out var list) || d.TryGetProperty("hn", out list)) || list.ValueKind != System.Text.Json.JsonValueKind.Array || list.GetArrayLength() != 7 || list[0].ValueKind != System.Text.Json.JsonValueKind.Number) { remote.HoldNudges = null; remote.HoldNudgeAt = 0; return; }
         var v = new float[6];
         for(var i = 0; i < 6; i++) v[i] = list[i].ValueKind == System.Text.Json.JsonValueKind.Number && list[i].TryGetSingle(out var f) && float.IsFinite(f) ? Math.Clamp(f, -2f, 2f) : 0f;
         remote.HoldNudges = v;
@@ -200,6 +202,9 @@ public sealed partial class Plugin {
             if(!mine[only]) return;   // (they hold your hand: their side moves it)
         }
         else if((people[0] != 0 && !mine[0]) || (people[1] != 0 && !mine[1])) { Say("[Slappy & Grabby] they're the one holding your hand - they can change that."); return; }
+        // (the hand they'd go to holds something else - a grab, a leash: that stays, nobody's moved onto it)
+        for(var s = 0; s < 2; s++)
+            if(people[1 - s] != 0 && people[s] == 0 && hands[s] is { Releasing: false }) { Say("[Slappy & Grabby] that hand's busy."); return; }
         var old = new[] { hands[0], hands[1] };
         for(var s = 0; s < 2; s++) {
             var who = people[1 - s];

@@ -34,6 +34,7 @@ public sealed partial class Plugin {
         public bool FromYou;       // (not from a file: you, as you were when it was made - a clone of you)
         public int Stage;          // (1 being read - not drawn yet; 2 its mods on, waiting to be drawn; 3 all on)
         public int Checks;         // (looked at again after it's all on: whether it kept it)
+        public bool OthersCollection;   // (given another collection by someone else - Brio, by hand: theirs, left alone)
         public double Since;
     }
 
@@ -793,10 +794,16 @@ public sealed partial class Plugin {
     private unsafe void ActorLookCheck(ActorOne actor, ActorLook look, ushort index) {
         if(((GameObjectStruct*)actor.Address)->DrawObject == null || look.Read is not { } read) return;
         var redrawn = false;
-        if(look.Collection != Guid.Empty)
+        // (its own collection given again only at the first look - just made, a redraw may have lost it. Later, another
+        // collection on it is someone's choice (Brio, by hand - other mods, animations): left alone. Given ours back each
+        // time, the two took turns drawing it again, on and on)
+        if(look.Collection != Guid.Empty && !look.OthersCollection)
             try {
                 var (valid, _, (id, _)) = Interface.GetIpcSubscriber<int, (bool, bool, (Guid, string))>("Penumbra.GetCollectionForObject.V5").InvokeFunc(index);
-                if(valid && id != look.Collection) {
+                if(valid && id != look.Collection && look.Checks > 1) {
+                    look.OthersCollection = true;
+                    Log.Warning($"[actor] {actor.Label} was given another collection - left on it");
+                } else if(valid && id != look.Collection) {
                     var assigned = PenumbraFunc<Guid, int, bool, int>("Penumbra.AssignTemporaryCollection.V5", look.Collection, index, true);
                     Interface.GetIpcSubscriber<int, int, object?>("Penumbra.RedrawObject.V5").InvokeAction(index, 0);
                     redrawn = true;
@@ -808,8 +815,6 @@ public sealed partial class Plugin {
                 var answer = Interface.GetIpcSubscriber<object, int, uint, ulong, int>("Glamourer.ApplyState").InvokeFunc(read.Glamourer, index, 0u, 6ul);
                 if(LoggingOn || answer != 0) Log.Warning($"[actor] {actor.Label}: its look put on again ({answer}){(redrawn ? ", after drawing it again" : string.Empty)}");
             } catch(Exception) { }
-        // (drawn again: looked at once more after)
-        if(redrawn && look.Checks >= 2) look.Checks = 1;
         look.Since = clock.Elapsed.TotalSeconds;
     }
 
@@ -983,7 +988,7 @@ public sealed partial class Plugin {
                 if(picked != null && !posing) {   // (GPose: the one clicked above is the one controlled - nothing to tick)
                     ImGui.SameLine();
                     var theirHands = picked.HandsOn;
-                    if(ImGui.Checkbox("Actor Controls##actor", ref theirHands)) {
+                    if(UiToggle("Actor Controls##actor", ref theirHands)) {
                         picked.HandsOn = theirHands;
                         if(!theirHands && !handLock) ActorHandsDrop(picked);
                     }
@@ -1079,7 +1084,7 @@ public sealed partial class Plugin {
                     // (added with it on: the giver's put there - turned as the receiver faces, its shaft's bone on the spot's)
                     ImGui.SetCursorPosX(x);
                     var auto = config.AutoAlign;
-                    if(ImGui.Checkbox("Auto align##actorscene", ref auto)) { config.AutoAlign = auto; Save(); }
+                    if(UiToggle("Auto align##actorscene", ref auto)) { config.AutoAlign = auto; Save(); }
                     if(ImGui.IsItemHovered()) PluginTip.Text("A pussy or a butthole added: the giver is moved and turned onto it (it can't be - it's you, out of GPose: the receiver).\nThe align nudge moves it from there, in GPose.");
                     var remove = -1;
                     for(var i = 0; i < dpsPose.Count; i++) {
@@ -1170,9 +1175,11 @@ internal static class McdfReader {
             if(root.TryGetProperty("Files", out var list) && list.ValueKind == JsonValueKind.Array)
                 foreach(var one in list.EnumerateArray()) {
                     if(one.ValueKind != JsonValueKind.Object || !one.TryGetProperty("Length", out var size) || !size.TryGetInt64(out var bytes) || bytes < 0) throw new InvalidDataException("the file's damaged");
+                    // (checked before adding: a huge length would wrap the total round to below the cap)
+                    if(bytes > MostBytes - total) throw new InvalidDataException("the file's too big");
                     total += bytes;
                     files.Add((Paths(one), bytes));
-                    if(files.Count > MostFiles || total > MostBytes) throw new InvalidDataException("the file's too big");
+                    if(files.Count > MostFiles) throw new InvalidDataException("the file's too big");
                 }
             if(root.TryGetProperty("FileSwaps", out var swaps) && swaps.ValueKind == JsonValueKind.Array)
                 foreach(var one in swaps.EnumerateArray()) {

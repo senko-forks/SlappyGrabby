@@ -21,6 +21,7 @@ public sealed partial class Plugin {
         public Dictionary<string, int>? Names;   // every bone's name -> its index, read once per skeleton (null: not yet / a new skeleton)
         public readonly BoneSpring?[] Springs = new BoneSpring?[ZoneDef.All.Length];
         public readonly Dictionary<int, Written> Last = new();   // by bone index
+        public readonly Dictionary<int, Written> Jiggled = new();   // (what the jiggle wrote last, by bone index - it comes after everything that starts from StartOf)
         public readonly BoneSpring[][]?[] Links = new BoneSpring[][]?[ZoneDef.All.Length];  // chain parts: a spring per link
         // held: each of the part's bones as it was against its parent when taken (its own animation stops while held)
         public readonly Dictionary<int, hkQsTransformf>?[] PinLocal = new Dictionary<int, hkQsTransformf>?[ZoneDef.All.Length];
@@ -81,6 +82,7 @@ public sealed partial class Plugin {
             body.BoneCount = pose->Skeleton->Bones.Length;
             body.Names = null;
             body.Last.Clear();
+            body.Jiggled.Clear();
             body.Subtrees.Clear();
             body.Carried.Clear();
         }
@@ -298,7 +300,7 @@ public sealed partial class Plugin {
             {
                 // the shaft moves by its own springs (pulled by the drag); the hand follows it. In a hand: up to the hand
                 // it's held still (no wobble there), past it the rest still wobbles
-                var heldLinks = grip != null && c == 0 && !grip.Stroking ? Math.Clamp((int)MathF.Ceiling(grip.GripT * names.Length), 0, names.Length) : 0;
+                var heldLinks = grip != null && ReferenceEquals(names, gripChain ?? chains[0]) && !grip.Stroking ? Math.Clamp((int)MathF.Ceiling(grip.GripT * names.Length), 0, names.Length) : 0;
                 for(var i = 0; i < springs.Length; i++) {
                     var link = springs[i];
                     link.TurnTarget = driver.Turn * share;
@@ -496,6 +498,15 @@ public sealed partial class Plugin {
     /// <summary>Where to start from: the bone as the game posed it - or, if the game didn't pose it again since our
     /// last change (a frozen pose), what it was before that change, so the offset isn't added twice.</summary>
     private static hkQsTransformf StartOf(Body body, int index, hkQsTransformf current) {
+        // (the jiggle's own change - made after everything that starts here, so none of them knew it: still on the bone,
+        // not animated again since, taken back first and what was under it worked on as below. Taken for a new pose, a
+        // carry moved a jiggling butt on a second time every frame the game didn't animate it again - it shook)
+        if(body.Jiggled.TryGetValue(index, out var jiggled) && jiggled.Valid && Near(current, jiggled.Result)) {
+            jiggleFoundNow++;
+            if(!(body.Last.TryGetValue(index, out var seen) && seen.Valid && Near(current, seen.Result)) &&
+               !(body.Drawn is { } drawnThen && index < drawnThen.Length && Near(current, drawnThen[index]))) jiggleMissedNow++;
+            current = jiggled.Base;
+        }
         if(body.Last.TryGetValue(index, out var last) && last.Valid) {
             if(Same(current, last.Result)) { frozenStartsNow++; return last.Base; }
             // (near, not exactly: a bone the game didn't animate again is worked out again from its parent - the same to a

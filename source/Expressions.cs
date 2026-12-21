@@ -94,16 +94,17 @@ public sealed partial class Plugin {
     private void ReceiveFace(RemotePlayer remote, System.Text.Json.JsonElement d) {
         remote.Face = 0;
         if(!d.TryGetProperty("fx", out var a) || a.ValueKind != System.Text.Json.JsonValueKind.Array || a.GetArrayLength() < 2) return;
-        if(!a[0].TryGetInt32(out var id) || id <= 0 || id > ushort.MaxValue || !IsFace((ushort)id)) return;   // (only a face pose - nothing else played on them)
+        if(!a[0].NumInt32(out var id) || id <= 0 || id > ushort.MaxValue || !IsFace((ushort)id)) return;   // (only a face pose - nothing else played on them)
         remote.Face = (ushort)id;
-        remote.FacePlays = a[1].TryGetInt32(out var plays) ? plays : 0;
+        remote.FacePlays = a[1].NumInt32(out var plays) ? plays : 0;
     }
 
     /// <summary>Every frame (the game's thread): the face poses held - yours and pairs'. Played again if the face was
     /// taken over since (an emote, talking); let go of: the face put back to the game.</summary>
     private unsafe void ApplyFaces() {
         var wanted = new Dictionary<nint, (ushort Id, int Plays)>();
-        if(SelfActor() is { } self && phoneUp && myFace != 0) wanted[self.Address] = (myFace, myFacePlays);
+        // (the phone up - or the face capture window open, FaceCapture.cs)
+        if(SelfActor() is { } self && (phoneUp || faceCaptureWindow.IsOpen) && myFace != 0) wanted[self.Address] = (myFace, myFacePlays);
         foreach(var remote in remotes.Values)
             if(remote.Owner != 0 && remote.PhoneUp && remote.Face != 0 && ObjectAlive(remote.Owner)) wanted[remote.Owner] = (remote.Face, remote.FacePlays);
         // (kissing: puckered up - unless a face of their own is held)

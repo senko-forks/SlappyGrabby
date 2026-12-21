@@ -27,6 +27,7 @@ public sealed partial class Plugin {
         public float Tilt = float.NaN;
         public float Speed = float.NaN, Amount, Phase;
         public Vector2 Nudge;
+        public int PatMode;         // (stroking: 0 by itself, 1 always stroked, 2 always tapped - "pk")
         public Vector3 PatTurn;     // (tapping a flaccid penis: the hand turned round them / tilted / rolled, degrees - "pt")
         public float FingerHigh;    // (fingering: up her - its own key, "gh": an older client takes "gn" only as two)
         public float Thick;
@@ -74,6 +75,7 @@ public sealed partial class Plugin {
         public int ReceiverStarts = -1;                      // (how often their body's come - a new one: shown here, ReceiverClimax.cs)                         // (their own climax, fingering themselves: the one shown here - SoloClimax.cs)
         public (int Count, Vector3 At, uint On, Vector3 Local)? ClimaxAim;   // (their aimed climax, as sent: which of theirs, where - on whose skin)
         public string[]? CumGroup;   // (who they've grouped with, no DPS - CumGroup.cs)
+        public KeptSyncIn? KeptIn;   // (the cum on them as they send it - CumKeepSync.cs)
         public int ClimaxStarts = -1;                        // (how often they came - a new one: their shots shown here)                         // (how often they pressed the heart in a DPS - a new one: it plays here too)
         public int FloodStarts = -1;                         // (how many push-outs they've started - -1 not heard yet)
         public float DpsSpeed = 1f;                          // (the speed they set their DPS to - 1 none)
@@ -142,12 +144,15 @@ public sealed partial class Plugin {
         public (bool PussyOn, float Pussy, bool ButtOn, float Butt)? Holes;   // (DPS: their pussy, butthole open round it - how much)
         public (float From, float To)? BellyDepth;          // (where their belly starts to swell, and is all the way - m)
         public (bool On, float Strength, int Style, bool Tongue, bool Drool, int GiverStyle, bool GiverTongue)? Faces;
+        public (int Style, float Strength, bool Tongue, bool Drool)? IdleFace;   // their idle face (IdleFace.cs)
+        public float FaceTongueLift, IdleTongueLift;   // (their tongue tipped up / down, degrees - the DPS faces', the idle face's)
         public Vector3 FaceLipRest, FaceTongueRest;
         public (bool On, int Voice, float Volume, float Rate)? Moan;    // (their moans - Moans.cs)
         public (bool On, float At, float Give)? Knot;        // (their shaft's knot - Knot.cs)
         public string? GrabTitsTo;                           // (their hands on someone's breasts by Grab Tits: whose - "self" their own)
         public int GrabTitsClimaxSeen = -1;
         public bool GrabTitsClimaxNew;
+        public volatile bool DpsOkNow;                        // (DPS allowed with them now - worked out each frame on the UI: milking you by hand)
         public int SquirtStarts = -1, MilkStarts = -1;       // (their squirting / milk started - counted: a new one, shown - FluidSync.cs)
         public volatile int MilkByHand;                       // (their milk coming by hand now: which nipples - FluidSync.cs)
         public volatile (string To, int Sides)[] MilkHands = Array.Empty<(string, int)>();   // (whose breasts their hands milk - MilkKey.cs)
@@ -155,6 +160,8 @@ public sealed partial class Plugin {
         public FluidLook? Fluids;                            // (their liquids' spots, thickness, aim, power)
         public (int Hole, System.Numerics.Vector3 At, float Width)[] Puddles = Array.Empty<(int, System.Numerics.Vector3, float)>();   // (their drip puddles as they lie)
         public int HoleDrips = -1;                           // (their holes' drips: sent - a new one, shown - CumPullOut.cs)
+        public CageSetup? Cage;
+        public int CageSquirt;                               // (...coming in it: 0 cum, 1 a squirting stream, 2 a splash)                              // (the cage they wear, its hole and drip point - Cages.cs)
         public TipSettings? Tip;                             // (their shaft's tip as they set it up - TipSync.cs)
         public (bool On, int Sound, float Boost, bool Echo)? Plap;     // (their impact sound - Plaps.cs)
         public float? React;                                 // (how strongly their body takes an impact - React.cs)
@@ -177,6 +184,8 @@ public sealed partial class Plugin {
         public float[]? PhoneHeldShown;
         public int Sign;                                     // (the hand sign they're making - HandSigns.cs; 0: none)
         public SignPlace? SignHeld;
+        public SignChoice? RaisedSign;
+        public readonly (Vector3 Move, Quaternion Turn, Vector3 Elbow)?[] SignEdit = new (Vector3, Quaternion, Vector3)?[2];   // (their sign's edit, each hand: SignEdit.cs)
         public ushort Face;                                  // (the face pose they hold - Expressions.cs; 0: none)
         public int FacePlays;                      // (how their hold's drawn - eased to PhoneHeld, not snapped)
         public int PhoneHand;                                // (their phone hand: 0 left, 1 right - mirrored)
@@ -280,6 +289,7 @@ public sealed partial class Plugin {
                 if(hold.StrokeThick != 0) text.Append(",\"gk\":").Append(F(hold.StrokeThick));
                 if(hold.StrokeNudge != Vector2.Zero) text.Append(",\"gn\":[").Append(F(hold.StrokeNudge.X)).Append(',').Append(F(hold.StrokeNudge.Y)).Append(']');
                 if(hold.FingerHigh != 0) text.Append(",\"gh\":").Append(F(hold.FingerHigh));
+                if(hold.Stroking && hold.PatMode != 0) text.Append(",\"pk\":").Append(hold.PatMode);
                 if(hold.PatTurn != Vector3.Zero) text.Append(",\"pt\":[").Append(F(MathF.Round(hold.PatTurn.X))).Append(',').Append(F(MathF.Round(hold.PatTurn.Y))).Append(',').Append(F(MathF.Round(hold.PatTurn.Z))).Append(']');
                 if(hold.ClickedVertex >= 0 && hold.ClickedCloud is { } cloud && hold.ClickedVertex < cloud.Vertices.Count) {
                     var rest = cloud.Vertices[hold.ClickedVertex].Rest;
@@ -338,7 +348,7 @@ public sealed partial class Plugin {
         text.Append(KissState());
         text.Append(TouchState());
         if(config.HairOff) text.Append(",\"nh\":1");
-        if(!config.GrabTwist) text.Append(",\"gt\":0");
+        if(!config.GrabTwist) text.Append(",\"gtw\":0");   // ("gtw": "gt" is Grab Tits' too - sent after this, it was the one read)
         text.Append(HoldNudgeState());
         text.Append(HoldChainState());   // (your hair: not to be grabbed)
         if(!config.KissCrouch) text.Append(",\"kc\":0");   // (your legs take no part in a kiss on your lips)
@@ -346,7 +356,7 @@ public sealed partial class Plugin {
         if(holdPoseStep != 0 || holdPoseAt > 0) text.Append(",\"hps\":").Append(holdPoseStep);
         if(holdPoseAt > 0) text.Append(FormattableString.Invariant($",\"hpa\":{holdPoseAt:0.###}"));
         text.Append(HoldPosesState());   // (which way of holding hands: /slappy cpose)
-        return text.Append(LeadState()).Append(",\"lc\":").Append(claimCount).Append(HandConsentState()).Append(LeashConsentState()).Append(",\"lg\":").Append(letGoCount).Append(leashCarry ? $",\"lo\":1,\"lks\":\"{leashCarrySkin}\"" : string.Empty).Append(SelfSpotState()).Append(PhoneState()).Append(SignState()).Append(FaceState()).Append(CrouchState()).Append(DangleState()).Append(FollowState()).Append(UndressState()).Append(HugState()).Append(FightState()).Append(DpsState()).Append(RemoteToyState()).Append(JiggleState()).Append(ReactState()).Append(PlapState()).Append(KnotState()).Append(TipState()).Append(MoanState()).Append(FaceMoodState()).Append(DpsSpeedState()).Append(RateState()).Append(ClimaxSyncState()).Append(CumStyleState()).Append(PenisModeState()).Append(PenisSoftState()).Append(LipsState()).Append(CleanSyncState()).Append('}').ToString();
+        return text.Append(LeadState()).Append(",\"lc\":").Append(claimCount).Append(HandConsentState()).Append(LeashConsentState()).Append(",\"lg\":").Append(letGoCount).Append(leashCarry ? $",\"lo\":1,\"lks\":\"{leashCarrySkin}\"" : string.Empty).Append(SelfSpotState()).Append(PhoneState()).Append(SignState()).Append(FaceState()).Append(CrouchState()).Append(DangleState()).Append(FollowState()).Append(UndressState()).Append(HugState()).Append(FightState()).Append(DpsState()).Append(RemoteToyState()).Append(JiggleState()).Append(ReactState()).Append(PlapState()).Append(KnotState()).Append(TipState()).Append(CageState()).Append(MoanState()).Append(FaceMoodState()).Append(IdleFaceState()).Append(DpsSpeedState()).Append(RateState()).Append(ClimaxSyncState()).Append(CumStyleState()).Append(PenisModeState()).Append(PenisSoftState()).Append(LipsState()).Append(CleanSyncState()).Append(KeptSyncSaysState()).Append('}').ToString();
     }
 
     /// <summary>A hand on a lock of hair: how far along it ("g"), which lock ("hb": its tip bone) and where the held spot
@@ -380,7 +390,10 @@ public sealed partial class Plugin {
         // at most ~10 a second (the last one always goes: it's built and sent once the wait is over)
         if((DateTime.UtcNow - lastStateAt).TotalSeconds < 0.1) return;
         var state = HandsState();
-        if(state == lastSentState) return;
+        // (a page of the cum on you, if one's due and there's room for it beside the rest: it goes even with nothing else
+        // changed - CumKeepSync.cs)
+        var page = state.Length <= MaxStateLength ? KeptSyncState(MaxStateLength - state.Length) : string.Empty;
+        if(state == lastSentState && page.Length == 0) return;
         if(state.Length > MaxStateLength) {
             if(!stateTooBigSaid) { stateTooBigSaid = true; Log.Warning($"[sync] what you hold is too much to send ({state.Length} characters) - not sent"); }
             return;
@@ -388,7 +401,7 @@ public sealed partial class Plugin {
         stateTooBigSaid = false;
         lastStateAt = DateTime.UtcNow;
         lastSentState = state;
-        sync.Send("{\"t\":\"state\",\"d\":" + state + "}");
+        sync.Send("{\"t\":\"state\",\"d\":" + (page.Length > 0 ? state[..^1] + page + "}" : state) + "}");
     }
 
     // ------------------------------------------------------------------ theirs
@@ -426,11 +439,12 @@ public sealed partial class Plugin {
             var thickBy = Num(h, "gk", 0f);
             w.Thick = float.IsFinite(thickBy) ? Math.Clamp(thickBy, -0.02f, 0.04f) : 0f;
             if(h.TryGetProperty("gn", out var gn) && gn.ValueKind == JsonValueKind.Array && gn.GetArrayLength() == 2 &&
-               gn[0].TryGetSingle(out var nx) && gn[1].TryGetSingle(out var ny) && float.IsFinite(nx) && float.IsFinite(ny))
+               gn[0].NumSingle(out var nx) && gn[1].NumSingle(out var ny) && float.IsFinite(nx) && float.IsFinite(ny))
                 w.Nudge = new Vector2(Math.Clamp(nx, -0.1f, 0.1f), Math.Clamp(ny, -0.1f, 0.1f));
+            w.PatMode = Math.Clamp((int)Num(h, "pk", 0f), 0, 2);
             w.PatTurn = Vector3.Zero;
-            if(h.TryGetProperty("pt", out var pt) && pt.ValueKind == JsonValueKind.Array && pt.GetArrayLength() == 3 && pt[0].TryGetSingle(out var ptx) &&
-               pt[1].TryGetSingle(out var pty) && pt[2].TryGetSingle(out var ptz) && float.IsFinite(ptx + pty + ptz))
+            if(h.TryGetProperty("pt", out var pt) && pt.ValueKind == JsonValueKind.Array && pt.GetArrayLength() == 3 && pt[0].NumSingle(out var ptx) &&
+               pt[1].NumSingle(out var pty) && pt[2].NumSingle(out var ptz) && float.IsFinite(ptx + pty + ptz))
                 w.PatTurn = new Vector3(Math.Clamp(ptx, -90f, 90f), Math.Clamp(pty, -60f, 60f), Math.Clamp(ptz, -90f, 90f));
             var highBy = Num(h, "gh", 0f);
             w.FingerHigh = float.IsFinite(highBy) ? Math.Clamp(highBy, -0.05f, 0.05f) : 0f;
@@ -462,7 +476,7 @@ public sealed partial class Plugin {
         remote.CarrySkin = KnownSkin(Str(d, "lks"));
         static Vector3? Spot(JsonElement l, string name) {
             if(!l.TryGetProperty(name, out var a) || a.ValueKind != JsonValueKind.Array || a.GetArrayLength() != 3 ||
-               !a[0].TryGetSingle(out var x) || !a[1].TryGetSingle(out var y) || !a[2].TryGetSingle(out var z)) return null;
+               !a[0].NumSingle(out var x) || !a[1].NumSingle(out var y) || !a[2].NumSingle(out var z)) return null;
             if(!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z) || MathF.Abs(x) >= 3 || MathF.Abs(y) >= 3 || MathF.Abs(z) >= 3) return null;
             return new Vector3(x, y, z);
         }
@@ -474,25 +488,25 @@ public sealed partial class Plugin {
                 leashes.Add(new WantedLeash {
                     To = to, Side = Math.Clamp(Int(l, "s", 1), 0, 1), Slot = Math.Clamp(Int(l, "n", 0), 0, LeashesPerHand - 1), Skin = KnownSkin(Str(l, "k")),
                     CuffFront = Int(l, "cf", 0) == 1, Balloon = Int(l, "bl", 0) == 1, Crotch = Int(l, "cr", 0) == 1, Ok = Int(l, "ok", 0) == 1, Nipple = Spot(l, "np"), Minion = Spot(l, "ms"),
-                    NippleOut = l.TryGetProperty("no", out var no) && no.TryGetSingle(out var noValue) && float.IsFinite(noValue) ? Math.Clamp(noValue, -0.03f, 0.06f) : 0f,
+                    NippleOut = l.TryGetProperty("no", out var no) && no.NumSingle(out var noValue) && float.IsFinite(noValue) ? Math.Clamp(noValue, -0.03f, 0.06f) : 0f,
                     Spot = Spot(l, "sp"),
-                    SpotOut = l.TryGetProperty("so", out var so) && so.TryGetSingle(out var soValue) && float.IsFinite(soValue) ? Math.Clamp(soValue, -0.3f, 0.3f) : 0f,
-                    Length = l.TryGetProperty("len", out var len) && len.TryGetSingle(out var lenValue) && float.IsFinite(lenValue) ? Math.Clamp(lenValue, 0.1f, 1f) : 1f,
+                    SpotOut = l.TryGetProperty("so", out var so) && so.NumSingle(out var soValue) && float.IsFinite(soValue) ? Math.Clamp(soValue, -0.3f, 0.3f) : 0f,
+                    Length = l.TryGetProperty("len", out var len) && len.NumSingle(out var lenValue) && float.IsFinite(lenValue) ? Math.Clamp(lenValue, 0.1f, 1f) : 1f,
                 });
             }
         remote.WantedLeashes = leashes;
         remote.Tune = null;
         if(d.TryGetProperty("lt", out var lt) && lt.ValueKind == JsonValueKind.Array && lt.GetArrayLength() >= 7) {
-            float V(int i, float lo, float hi, float fallback) => lt[i].TryGetSingle(out var v) && float.IsFinite(v) ? Math.Clamp(v, lo, hi) : fallback;
+            float V(int i, float lo, float hi, float fallback) => lt[i].NumSingle(out var v) && float.IsFinite(v) ? Math.Clamp(v, lo, hi) : fallback;
             remote.Tune = new LeashTune(V(0, -0.03f, 0.08f, DefaultTune.NippleOut), V(1, -0.2f, 0.3f, DefaultTune.CrotchOut), V(2, -0.2f, 0.3f, DefaultTune.CrotchDown),
                 V(3, 0f, 1f, DefaultTune.RingAlong), V(4, 0.3f, 3f, DefaultTune.RingSize), V(5, -0.05f, 0.1f, DefaultTune.MinionOut), V(6, 0.5f, 3f, DefaultTune.Size));
         }
         remote.LeashMode = Int(d, "lm", 0);
         remote.HoldPoseStep = Math.Clamp(Int(d, "hps", 0), 0, 1000);
         try { ReceiveHoldPoses(remote, d); } catch(Exception) { remote.HoldPoses = null; }
-        remote.HoldPoseAt = d.TryGetProperty("hpa", out var hpa) && hpa.ValueKind == JsonValueKind.Number && hpa.TryGetDouble(out var hpaAt) && double.IsFinite(hpaAt) ? hpaAt : 0;
-        remote.LeashClearance = d.TryGetProperty("lkb", out var lkb) && lkb.TryGetSingle(out var lkbValue) && float.IsFinite(lkbValue) ? Math.Clamp(lkbValue, 0f, 0.5f) : float.NaN;
-        remote.LeashChainScale = d.TryGetProperty("lsc", out var lsc) && lsc.TryGetSingle(out var lscValue) && float.IsFinite(lscValue) ? Math.Clamp(lscValue, 0.5f, 2f) : 1f;
+        remote.HoldPoseAt = d.TryGetProperty("hpa", out var hpa) && hpa.ValueKind == JsonValueKind.Number && hpa.NumDouble(out var hpaAt) && double.IsFinite(hpaAt) ? hpaAt : 0;
+        remote.LeashClearance = d.TryGetProperty("lkb", out var lkb) && lkb.NumSingle(out var lkbValue) && float.IsFinite(lkbValue) ? Math.Clamp(lkbValue, 0f, 0.5f) : float.NaN;
+        remote.LeashChainScale = d.TryGetProperty("lsc", out var lsc) && lsc.NumSingle(out var lscValue) && float.IsFinite(lscValue) ? Math.Clamp(lscValue, 0.5f, 2f) : 1f;
         remote.LeashFrontMode = remote.LeashMode == 1;
         ReceivePhone(remote, d);
         ReceiveSign(remote, d);
@@ -504,8 +518,10 @@ public sealed partial class Plugin {
         ReceivePlap(remote, d);
         ReceiveKnot(remote, d);
         ReceiveTip(remote, d);
+        ReceiveCage(remote, d);
         ReceiveMoan(remote, d);
         ReceiveFaceMood(remote, d);
+        ReceiveIdleFace(remote, d);
         ReceiveDpsSpeed(remote, d);
         ReceiveRates(remote, d);
         ReceiveClimaxSync(remote, d);
@@ -514,6 +530,7 @@ public sealed partial class Plugin {
         ReceivePenisSoft(remote, d);
         ReceiveLips(remote, d);
         ReceiveCleanSync(remote, d);
+        ReceiveKeptSync(remote, d);
         ReceiveUndress(remote, d);
         ReceiveHug(remote, d);
         try { ReceiveDps(remote, d); } catch(Exception) { }
@@ -523,7 +540,7 @@ public sealed partial class Plugin {
         try { ReceiveTouch(remote, d); } catch(Exception) { }
         remote.GrabCrouch = Int(d, "gc", 0) == 1;
         remote.HairOff = Int(d, "nh", 0) == 1;
-        remote.GrabTwist = Int(d, "gt", 1) != 0;
+        remote.GrabTwist = Int(d, "gtw", Int(d, "gt", 1)) != 0;   // (an older version's "gt": a number - Grab Tits' is an array)
         try { ReceiveHoldNudge(remote, d); } catch(Exception) { }
         try { ReceiveHoldChain(remote, d); } catch(Exception ex) { Log.Warning($"[hands] a chain swap couldn't be read ({ex.Message})"); }
         remote.KissCrouch = Int(d, "kc", 1) != 0;
@@ -581,14 +598,14 @@ public sealed partial class Plugin {
     }
 
     private static int Int(JsonElement e, string name, int fallback) =>
-        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i) ? i : fallback;
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.NumInt32(out var i) ? i : fallback;
 
     private static float Num(JsonElement e, string name, float fallback) =>
         e.TryGetProperty(name, out var v) && Finite(v) is { } f ? f : fallback;
 
     /// <summary>A number from a pair, if it's one and finite (not NaN / infinite / out of float's range).</summary>
     private static float? Finite(JsonElement v) =>
-        v.ValueKind == JsonValueKind.Number && v.TryGetSingle(out var f) && float.IsFinite(f) ? f : null;
+        v.ValueKind == JsonValueKind.Number && v.NumSingle(out var f) && float.IsFinite(f) ? f : null;
 
     /// <summary>Three numbers from a pair's array (from index <paramref name="at"/>, the array <paramref name="length"/>
     /// long) - all finite, or none.</summary>
@@ -601,6 +618,7 @@ public sealed partial class Plugin {
     private void DropRemote(string uid) {
         if(!remotes.Remove(uid, out var remote)) return;
         handsOnce.Remove(uid);
+        keptSyncSeen.Remove(uid);   // (gone and back between two sends - a reconnect, a new body: new to you all the same - CumKeepSync.cs)
         handsJoinedAt.Remove(uid);
         leashOnce.Remove(uid);
         leashOnAt.Remove(uid);
@@ -635,6 +653,7 @@ public sealed partial class Plugin {
 
     /// <summary>Every frame (UI thread): each pair's hands onto what they hold, as they said.</summary>
     private void UpdateRemotes() {
+        KeptSyncHere();   // (whose bodies are a pair's here: for the cum on them as they sent it - CumKeepSync.cs)
         if(remotes.Count == 0) return;
         foreach(var (uid, remote) in remotes) {
             if(SenderAccess(uid) == PairAccess.None) {
@@ -650,6 +669,7 @@ public sealed partial class Plugin {
             remote.Owner = owner;
             // (walking with you as a copy on your screen: their hands drawn on the copy)
             if(remote.Owner != 0 && PairCopyOf(remote.Owner) is var copy and not 0) remote.Owner = copy;
+            KeptSyncHandOver(remote, owner);   // (the cum on them as they sent it: for their own body here - CumKeepSync.cs)
             // their leashes: on whom, here
             var lines = new List<LeashLine>();
             var self = Objects.LocalPlayer?.Address ?? 0;
@@ -752,6 +772,7 @@ public sealed partial class Plugin {
                 hold.StrokeNudge = w.Nudge;
                 hold.FingerHigh = w.FingerHigh;
                 hold.PatTurn = w.PatTurn;
+                hold.PatMode = w.PatMode;
                 hold.StrokeThick = w.Thick;
                 hold.ThumbToBase = w.ThumbToBase;
                 if(w.Stroking) hold.Stroking = true;   // (stroking on their screen: stroking here too - not left to whether this DPS is known here)

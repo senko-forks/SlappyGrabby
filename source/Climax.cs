@@ -257,6 +257,8 @@ public sealed partial class Plugin {
 
     private unsafe bool PenisTipWorld(nint actor, bool drawn, out Vector3 at, out Vector3 dir, bool bare = false, bool skinTip = false) {
         at = dir = default;
+        // (a cage set up as one: out of its hole - its drip point for the drips)
+        if(CageOf(actor) is { } cage) return CageHole(actor, cage, skinTip, out at, out dir);
         if(PenisZone < 0 || ZoneDef.All[PenisZone].Chains is not { Length: > 0 } chains) return false;
         if(!Root(actor, out var rootAt, out var rootTurn, out var rootScale)) return false;
         var pose = drawn ? Pose(actor, out _) : null;
@@ -357,12 +359,12 @@ public sealed partial class Plugin {
         ReceiveCumGroup(remote, d);
         ReceiveSoloSeq(remote, d);
         ReceiveReceiver(remote, d);   // (after theirs fingering themselves: that one has its own coming in it)
-        var count = d.TryGetProperty("cx", out var cx) && cx.TryGetInt32(out var n) ? n : 0;
+        var count = d.TryGetProperty("cx", out var cx) && cx.NumInt32(out var n) ? n : 0;
         if(remote.ClimaxCount >= 0 && count > remote.ClimaxCount) climaxAsked.Enqueue(remote);
         remote.ClimaxCount = count;
         // (they came - their shots shown here too: out of their tip, or, in a hole, its throbs)
         if(d.TryGetProperty("cl", out var cl) && cl.ValueKind == System.Text.Json.JsonValueKind.Array && cl.GetArrayLength() == 2 &&
-           cl[0].TryGetInt32(out var started) && cl[1].TryGetInt32(out var inside)) {
+           cl[0].NumInt32(out var started) && cl[1].NumInt32(out var inside)) {
             if(remote.ClimaxStarts >= 0 && started > remote.ClimaxStarts) remoteClimaxes.Enqueue((remote, inside != 0));
             remote.ClimaxStarts = started;
         } else if(remote.ClimaxStarts < 0) remote.ClimaxStarts = 0;
@@ -440,6 +442,8 @@ public sealed partial class Plugin {
     internal void ClimaxStart(bool inside = false) {
         if(ClimaxOn || SelfLalafell || !MeHasPenis) return;   // (no penis on: nothing to shoot)
         FluidsOnClimax(0.3);   // (a pussy too: it squirts with it - milk if ticked)
+        var caged = SelfActor() is { } caging && CageSquirtMode(caging.Address) != 0;
+        if(caged && !inside) CageSquirtStart(0.3);   // (in a cage set to squirt: out of its hole instead of cum)
         Count(ref config.StatCame);
         cumSource = 0;
         climaxInside = inside;
@@ -447,7 +451,7 @@ public sealed partial class Plugin {
         climaxStartInside = inside;
         if(SelfActor() is { } aimer && !inside) CumAimStarted(aimer.Address);
         if(SelfActor() is { } self) { PenisCame(self.Address); if(inside) { holeCameIn.Enqueue(self.Address); MarkGposeFilled(self.Address); } }
-        if(!inside) tipDripAt = clock.Elapsed.TotalSeconds + ClimaxLength;   // (after: the tip drips stringy, 30 to 60 seconds)
+        if(!inside && !caged) tipDripAt = clock.Elapsed.TotalSeconds + ClimaxLength;   // (after: the tip drips stringy, 30 to 60 seconds)
         climaxAt = clock.Elapsed.TotalSeconds;
         climaxPulseNext = 0;
         cumShotUntil = climaxAt + ClimaxLength + 12;
@@ -482,7 +486,7 @@ public sealed partial class Plugin {
         }
         if(inside) MarkGposeFilled(actor);   // (GPose: the actor it's in - full, to push out)
         if(inside) holeCameIn.Enqueue(actor);   // (whoever's it's in: it stays open a while after - HoleOpen.cs)
-        else RemoteTipDripAfter(actor, clock.Elapsed.TotalSeconds + ClimaxLength);   // (not inside: their tip drips after, as yours does)
+        else if(CageSquirtMode(actor) == 0) RemoteTipDripAfter(actor, clock.Elapsed.TotalSeconds + ClimaxLength);   // (not inside: their tip drips after, as yours does)
         PenisCame(actor);   // (and theirs goes soft after - PenisSoft.cs)
         RequestSkin(actor);
         foreach(var target in ShotTargets()) if(target != 0) RequestSkin(target);
@@ -627,7 +631,8 @@ public sealed partial class Plugin {
                     var stuck = false;
                     foreach(var target in shotTargets) {
                         var selfShot = target == (p.From != 0 ? p.From : me);
-                        if(selfShot && ShooterTip(target, me, out var ownTip, out _) && Vector3.Distance(p.At, ownTip) < 0.035f) continue;   // (just out of the tip: not yet - by distance, not time: pressed against you, it lands at once)
+                        // (out of a cage's hole: clear of the cage first - its bars and plate are around the hole)
+                        if(selfShot && ShooterTip(target, me, out var ownTip, out _) && Vector3.Distance(p.At, ownTip) < (CageOf(target) != null ? 0.1f : 0.035f)) continue;   // (just out of the tip: not yet - by distance, not time: pressed against you, it lands at once)
                         if(ShotHitSkin(target, was, p.At, 0.012f + 0.004f * p.Size, selfShot, out var vertex, out var hitAt, out var hitNormal, out var hitRead)) {
                             p.Stage = 4;
                             p.Since = now;
@@ -844,6 +849,7 @@ public sealed partial class Plugin {
     /// <summary>One throb's shots (a strand, a few drops) out of <paramref name="from"/>'s tip - its own aim.</summary>
     private void EmitPulse(nint from, int pulse, bool flood, double now) {
         if(!CumOn) return;   // (cum off: the throbs, nothing out)
+        if(!flood && CageSquirtMode(ShooterOf(from)) != 0) return;   // (in a cage set to squirt: no cum - it squirts instead, FluidTest.cs)
         var style = CumStyleOf(from);
         var strength = (flood ? FloodPulseStrength : ClimaxPulseStrength)[pulse];
         var strandLength = (flood ? FloodPulseStrand : ClimaxPulseStrand)[pulse];

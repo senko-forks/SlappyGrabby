@@ -30,6 +30,40 @@ public sealed partial class Plugin {
     }
     private readonly Dictionary<nint, MouthState> mouthStates = new();
     private readonly Dictionary<(nint Pose, int Bone), (hkQsTransformf Base, hkQsTransformf Result)> mouthWritten = new();
+    // (each written this frame, and as it was drawn after - Customize+ & co on top: taken once the frame's rendered)
+    private readonly HashSet<(nint Pose, int Bone)> mouthWrittenNow = new();
+    private readonly Dictionary<(nint Pose, int Bone), hkQsTransformf> mouthDrawn = new();
+    private readonly List<(FaceWrite W, nint Pose, int Count)> faceDrawnNow = new();
+
+    /// <summary>(Render, after the game's own - every plugin done with the bones.) The face and mouth bones we wrote this
+    /// frame, as they're drawn: next frame, a bone still just so wasn't posed again by the game.</summary>
+    private unsafe void RecordFacesDrawn() {
+        foreach(var (w, p, count) in faceDrawnNow) {
+            var pose = (hkaPose*)p;
+            if(pose->ModelPose.Length < count) continue;
+            var drawn = new hkQsTransformf[count];
+            for(var i = 0; i < count; i++) drawn[i] = pose->ModelPose[i];
+            w.Drawn = drawn;
+            // (the head as drawn against as we posed it: its bone, or the face's root)
+            if(w.ShiftBone == -2) { var head = FaceBone(pose, "j_kao"); w.ShiftBone = head >= 0 && head < count ? head : 0; }
+            w.DrawnShift = Matrix4x4.Identity;
+            if(w.ShiftBone < count && w.ShiftBone < w.Result.Length) {
+                var posed = w.Result[w.ShiftBone];
+                var shown = drawn[w.ShiftBone];
+                if(posed.Rotation.W != 0 && Matrix4x4.Invert(ToMatrix(V(posed.Translation), Q(posed.Rotation), V(posed.Scale)), out var undo)) {
+                    var shift = undo * ToMatrix(V(shown.Translation), Q(shown.Rotation), V(shown.Scale));
+                    // (only a real move: not a redraw's garbage)
+                    if(float.IsFinite(shift.M11) && shift.Translation.Length() < 0.3f) w.DrawnShift = shift;
+                }
+            }
+        }
+        faceDrawnNow.Clear();
+        foreach(var key in mouthWrittenNow) {
+            var pose = (hkaPose*)key.Pose;
+            if(key.Bone < pose->ModelPose.Length) mouthDrawn[key] = pose->ModelPose[key.Bone];
+        }
+        mouthWrittenNow.Clear();
+    }
 
     private const float MouthFull = 0.05f;   // (m in for the jaw to be open all the way)
 
@@ -186,7 +220,7 @@ public sealed partial class Plugin {
             } catch(Exception ex) { Log.Warning($"[mouth] {ex.Message}"); }
         }
         if(gone != null) foreach(var who in gone) mouthStates.Remove(who);
-        if(mouthWritten.Count > 512) mouthWritten.Clear();
+        if(mouthWritten.Count > 512) { mouthWritten.Clear(); mouthDrawn.Clear(); }
     }
 
     /// <summary>The face's skeleton (the one with the jaw on it).</summary>
@@ -216,7 +250,10 @@ public sealed partial class Plugin {
         if(index < 0 || index >= pose->ModelPose.Length) return false;
         var bone = BoneAt(pose, index, hkaPose.PropagateOrNot.DontPropagate);
         if(bone == null) return false;
-        if(mouthWritten.TryGetValue(((nint)pose, index), out var was) && SameBone(*bone, was.Result)) *bone = was.Base;
+        // (...or still as drawn: not posed again, but changed after us - Customize+: taken as new, its change went on twice)
+        var key = ((nint)pose, index);
+        var drawnStill = mouthDrawn.Remove(key, out var drawn) && Near(*bone, drawn);
+        if(mouthWritten.TryGetValue(key, out var was) && (SameBone(*bone, was.Result) || drawnStill)) *bone = was.Base;
         start = *bone;
         return true;
     }
@@ -226,6 +263,7 @@ public sealed partial class Plugin {
         if(bone == null || !float.IsFinite(result.Translation.X) || !float.IsFinite(result.Rotation.W)) return;
         *bone = result;
         mouthWritten[((nint)pose, index)] = (start, result);
+        mouthWrittenNow.Add(((nint)pose, index));
     }
 
     // The mouth's shape, bone by bone (in the face's own directions: across to its left, up, out of the face - for a face
@@ -472,6 +510,35 @@ public sealed partial class Plugin {
             MouthWrite(pose, i, s, r);
         }
         return true;
+    }
+
+    // (how much room a mouth has inside, opened round what's in it - m, half across, on the face the shape was made on;
+    // a face bigger or smaller has as much more or less)
+    private const float MouthRoomRef = 0.018f;
+
+    /// <summary>How thick something can be in this one's mouth without going through the cheeks - m, half across, as
+    /// big as their face is and their body's scaled (0: no face found).</summary>
+    private unsafe float MouthRoom(nint actor) {
+        var pose = FacePose(actor);
+        if(pose == null || !Root(actor, out _, out _, out var scale)) return 0f;
+        var count = Math.Min(pose->Skeleton->Bones.Length, pose->ModelPose.Length);
+        var fit = new List<(Vector3 Here, Vector3 There)>(MouthMarks.Length);
+        foreach(var (name, there) in MouthMarks) { var i = FaceBone(pose, name); if(i >= 0 && i < count) fit.Add((ToVector(pose->ModelPose[i].Translation), there)); }
+        if(!MouthFit(fit, out _, out var big, out _)) return 0f;
+        var room = MouthRoomRef * big * MathF.Max(scale.Y, 0.01f);
+        return float.IsFinite(room) ? room : 0f;
+    }
+
+    // by character: the room in their mouth, measured on the UI side - the face as drawn, after Customize+ (the bend runs
+    // before it, and would read a scaled head as it was)
+    private readonly Dictionary<nint, float> mouthRooms = new();
+
+    /// <summary>(UI) Something's in this one's mouth: its room measured as their face is drawn now.</summary>
+    private void MouthRoomNote(nint actor) {
+        var room = MouthRoom(actor);
+        if(mouthRooms.Count > 32) mouthRooms.Clear();
+        if(room > 0f) mouthRooms[actor] = room;
+        else mouthRooms.Remove(actor);
     }
 
     private static readonly (string Bone, Vector3 At)[] MouthMarks = {

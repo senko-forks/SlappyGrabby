@@ -61,11 +61,11 @@ public sealed partial class Plugin {
             };
         } else { remote.MilkByHand = 0; if(remote.SquirtStarts < 0) { remote.SquirtStarts = 0; remote.MilkStarts = 0; } }
         // (their puddles: where, how wide - as they lie)
-        if(d.TryGetProperty("pd", out var pd) && pd.ValueKind == JsonValueKind.Array) {
+        if(d.TryGetProperty("pdl", out var pd) && pd.ValueKind == JsonValueKind.Array) {
             var list = new List<(int Hole, Vector3 At, float Width)>();
             foreach(var p in pd.EnumerateArray()) {
                 if(p.ValueKind != JsonValueKind.Array || p.GetArrayLength() < 5 || list.Count >= 4) continue;
-                if(!p[0].TryGetInt32(out var hole) || !p[1].TryGetSingle(out var x) || !p[2].TryGetSingle(out var y) || !p[3].TryGetSingle(out var z) || !p[4].TryGetSingle(out var w)) continue;
+                if(!p[0].NumInt32(out var hole) || !p[1].NumSingle(out var x) || !p[2].NumSingle(out var y) || !p[3].NumSingle(out var z) || !p[4].NumSingle(out var w)) continue;
                 if(!float.IsFinite(x + y + z + w)) continue;
                 list.Add((Math.Clamp(hole, 0, 1), new Vector3(x, y, z), Math.Clamp(w, 0f, CumPuddleMost)));
             }
@@ -121,12 +121,13 @@ public sealed partial class Plugin {
     // ---------------------------------------------------------------- the puddles
 
     private readonly Dictionary<nint, int> poolOwners = new();
+    private int poolOwnersNext;   // (counted on past a clear: a new owner never gets a key a puddle still has)
 
     /// <summary>The puddle key for someone else's hole (yours: 0 pussy, 1 anus).</summary>
     private int RemotePoolKey(nint owner, int hole) {
         if(!poolOwners.TryGetValue(owner, out var n)) {
             if(poolOwners.Count > 32) poolOwners.Clear();
-            poolOwners[owner] = n = poolOwners.Count;
+            poolOwners[owner] = n = poolOwnersNext++;
         }
         return 100 + n * 2 + Math.Clamp(hole, 0, 1);
     }
@@ -140,7 +141,7 @@ public sealed partial class Plugin {
             var text = new StringBuilder();
             foreach(var (hole, pool) in dripPools) {
                 if(hole is not (0 or 1) || pool.Width < 2f) continue;
-                text.Append(text.Length == 0 ? ",\"pd\":[" : ",");
+                text.Append(text.Length == 0 ? ",\"pdl\":[" : ",");   // ("pdl": "pd" is the soft penis's too - sent after this, it was the one read)
                 // (wide to the centimetre: sent again only when it's grown that much)
                 text.Append('[').Append(hole).Append(',').Append(pool.Centre.X.ToString("0.00", CultureInfo.InvariantCulture)).Append(',')
                     .Append(pool.Centre.Y.ToString("0.00", CultureInfo.InvariantCulture)).Append(',').Append(pool.Centre.Z.ToString("0.00", CultureInfo.InvariantCulture)).Append(',')
