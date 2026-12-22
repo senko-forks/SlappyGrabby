@@ -1313,10 +1313,11 @@ public sealed partial class Plugin {
         if(roll > MathF.PI) roll -= 2 * MathF.PI;
         if(roll < -MathF.PI) roll += 2 * MathF.PI;
         // round the back (near a half turn either way): the way it went last frame, not flipping sides each frame
-        if(hold.HasRoll) {
-            if(roll - hold.Roll > MathF.PI) roll -= 2 * MathF.PI;
-            else if(hold.Roll - roll > MathF.PI) roll += 2 * MathF.PI;
-        }
+        // (...only there: kept on last frame's side from anywhere, a forearm once taken round the back stayed wrung the
+        // long way - the wrist turned right round on itself - till the hand came all the way back past where it began)
+        const float roundBack = 150f * MathF.PI / 180;
+        if(hold.HasRoll && MathF.Abs(roll) > roundBack && MathF.Abs(hold.Roll) > roundBack && MathF.Sign(roll) != MathF.Sign(hold.Roll))
+            roll += MathF.Sign(hold.Roll) * 2 * MathF.PI;
         // holding hands: only as far as a forearm turns comfortably (the palm a bit off rather than the forearm wrung)
         var maxRoll = ZoneDef.All[hold.Zone].Kind == ZoneKind.Hand ? MaxHoldingRoll : MaxForearmRoll;
         roll = Math.Clamp(roll, -maxRoll, maxRoll);
@@ -2463,6 +2464,8 @@ public sealed partial class Plugin {
     private unsafe void ApplyHands() {
         strokeLinks.Clear();
         handsAfterKiss.Clear();
+        handsWithPhone.Clear();
+        handsAfterPhones.Clear();
         if(!gposeHandAsks.IsEmpty) GposeHandAsksRun();   // (GPose's Action list: a hand held - GposeActions.cs)
         for(var i = 0; i < 2; i++) handDebug[i].Valid = false;
         handsPosedNow.Clear();
@@ -2471,6 +2474,7 @@ public sealed partial class Plugin {
             var self = SelfActor();
             if(self == null) hands[0] = hands[1] = null;
             else if(HandsAfterKissFor(self.Address, hands)) handsAfterKiss.Add((self.Address, hands, true));
+            else if(HandsWaitForPhone(self.Address, hands, true, false)) { }   // (a body a phone turns: after it - PhoneHands.cs)
             else using(Time("hands: yours")) ApplyHandSet(self.Address, hands, true, followed, true);
         }
         // paired players' hands (sync): the same, on their characters
@@ -2479,6 +2483,7 @@ public sealed partial class Plugin {
         foreach(var remote in remotes.Values)
             if(remote.Owner != 0 && (remote.Hands[0] != null || remote.Hands[1] != null) && HandsDetail(remote.Owner, remote.Hands) is var detail and < 2) {
                 if(HandsAfterKissFor(remote.Owner, remote.Hands)) { handsAfterKiss.Add((remote.Owner, remote.Hands, false)); continue; }
+                if(HandsWaitForPhone(remote.Owner, remote.Hands, false, detail == 1)) continue;
                 if(detail == 1) perfPairsCheap++; else perfPairsFull++;
                 using(Time("hands: pairs'")) {
                     handsCheapNow = detail == 1;
@@ -2718,7 +2723,7 @@ public sealed partial class Plugin {
                 var wrapWay = SafeNormal(Vector3.Cross(z, radial), Vector3.UnitY);
                 if(hold.LooseFingers == 0) {
                     var downness = Vector3.Dot(wrapWay, -bodyUp);
-                    hold.LooseFingers = downness < -0.2f || (MathF.Abs(downness) <= 0.2f && Vector3.Dot(wrapWay, side == 0 ? -Vector3.UnitX : Vector3.UnitX) < 0) ? -1 : 1;
+                    hold.LooseFingers = downness < -0.2f || (MathF.Abs(downness) <= 0.2f && Vector3.Dot(OffBody(wrapWay), side == 0 ? -Vector3.UnitX : Vector3.UnitX) < 0) ? -1 : 1;
                 }
                 wrapWay *= hold.LooseFingers;
                 var looseUnit = 1 / MathF.Max(rootScale.Y, 0.01f);
@@ -3381,10 +3386,11 @@ public sealed partial class Plugin {
                 // the example poses' elbows (ArmPoses.cs): a hand on someone else (hugging them, round their back, their
                 // breasts from behind...) or reaching across yourself to your other side - the elbow out round the body
                 // as posed there, by how near an example the reach is; your own same-side grips keep theirs (above)
-                var crossing = hold.Actor == actor && (side == 0 ? wristTarget.X < -0.02f : wristTarget.X > 0.02f);
+                var acrossAt = InBodyFrame(wristTarget).X;
+                var crossing = hold.Actor == actor && (side == 0 ? acrossAt < -0.02f : acrossAt > 0.02f);
                 var byExamples = !grip && !looseGrip && !fingering && def.Kind != ZoneKind.Hand && (hold.Actor != actor || crossing);
                 if(round == 0 && byExamples) {
-                    var examplePole = ArmExamplePole(wristTarget - shoulder, side, hold.Actor == actor, out var sure);
+                    var examplePole = Vector3.Transform(ArmExamplePole(OffBody(wristTarget - shoulder), side, hold.Actor == actor, out var sure), handsBodyTurn);
                     if(sure > 0 && examplePole != Vector3.Zero)
                         pole = SafeNormal(Vector3.Lerp(pole, SafeNormal(examplePole - dir * Vector3.Dot(examplePole, dir), pole), sure), pole);
                     if(probePoles != null) probePoles[1] = pole;
@@ -3427,7 +3433,7 @@ public sealed partial class Plugin {
                 // the elbow goes where the forearm can lie along the palm instead (out / up), as little moved as will do
                 // (an ear / the tail / a lock of hair: as before - their natural arm swings it on from there)
                 if(round == 0 && (natural != null || !PlainSwingOn) && !grip && !fingering && def.Kind != ZoneKind.Hand) {
-                    pole = PalmFriendlyPole(shoulder, dir, d, upperLength, foreLength, wristTarget, palmFace, pole);
+                    pole = Vector3.Transform(PalmFriendlyPole(InBodyFrame(shoulder), OffBody(dir), d, upperLength, foreLength, InBodyFrame(wristTarget), OffBody(palmFace), OffBody(pole)), handsBodyTurn);
                     if(probePoles != null) probePoles[4] = pole;
                 }
                 // (the kept swing off: as it was before it - out of both bodies, yours and theirs: an arm round someone, not
@@ -3764,7 +3770,7 @@ public sealed partial class Plugin {
             // (crouched before us: the game's pose under both - the crouch's record kept where we didn't change it)
             var under = crouchBases != null && crouchBases.TryGetValue(index, out var crouchBase) ? crouchBase : start;
             if(touched.Contains(index)) body.Last[index] = new Written { Valid = true, Base = under, Result = *bone };
-            else if(!afterKiss && crouchedNow?.Contains(index) != true) body.Last.Remove(index);
+            else if(!afterKiss && crouchedNow?.Contains(index) != true && !Lowered(actor, index)) body.Last.Remove(index);
         }
         // (what the hands posed this frame: the leash's bends and the phone, later in the frame, carry on from it - they
         // used to put the whole upper body back as the game had it first, wiping a grab with the other hand)
@@ -3781,7 +3787,7 @@ public sealed partial class Plugin {
     /// <summary>(Later in the frame than the hands) a bone's start: as the hands left it if they posed it this frame,
     /// else put back as the game had it.</summary>
     private hkQsTransformf StartAfterHands(Body body, nint actor, int index, hkQsTransformf current) =>
-        HandsPosed(actor, index) ? current : StartOf(body, index, current);
+        HandsPosed(actor, index) ? current : StartLowered(body, actor, index, current);
 
     /// <summary>(Later in the frame than the hands) what was written on top of what: a bone the hands posed keeps the
     /// game's pose under it as the hands had it.</summary>
@@ -3791,8 +3797,7 @@ public sealed partial class Plugin {
                 body.Last[index] = new Written { Valid = true, Base = handsHad.Base, Result = result };
             return;
         }
-        if(touched) body.Last[index] = new Written { Valid = true, Base = start, Result = result };
-        else body.Last.Remove(index);
+        RememberLowered(body, actor, index, start, result, touched);
     }
 
     /// <summary>Where an arm's posed from: the collarbone (it's turned toward a far reach), else the upper arm.</summary>

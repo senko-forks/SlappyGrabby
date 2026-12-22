@@ -57,8 +57,10 @@ public sealed partial class Plugin {
     }
 
     private void OnFrameworkUpdate(Dalamud.Plugin.Services.IFramework framework) {
+        StandInKindsBack();   // (first: before the game's own update - LeashActor.cs)
         EnsurePhoneMouse();   // (the selfie's right mouse button kept from the game: put on from the window's own thread)
         FightKeysTick();      // (a fight's keys: read, and kept from the game, before it reads them)
+        PhotoKeyTick();       // (the phone out: Space held - PhoneSnap.cs)
         ComboKeysTick();      // (a key combo held: its key kept from the game - KeyCombos.cs)
         CheckBoneUpdatesPerFrame();
         try {
@@ -232,6 +234,7 @@ public sealed partial class Plugin {
 
     /// <summary>Anything set for them that isn't what everyone gets (the Consent tab's defaults).</summary>
     private bool AutoPrefSet(AutoPairPref p) =>
+        p.PairEmotes.HasValue ||
         p.HandsOk != config.DefHandsOk || p.LeashOk != config.DefLeashOk || p.CarryOk != config.DefCarryOk || p.KissOk != config.DefKissOk ||
         p.UndressOk != config.DefUndressOk || p.DpsOk != config.DefDpsOk || p.TouchOk != config.DefTouchOk;
 

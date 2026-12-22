@@ -20,6 +20,7 @@ public sealed partial class Plugin {
         public nint Address;
         public int ObjectIndex;
         public int Stage;             // 0 made, 1 assigned (drawn next), 2 drawn
+        public ObjectKind Kind;       // (what it is, put back in a moment - None: it's itself. KeepOutOfBrio)
         public uint Territory;
         public DateTime WantedAt;
         public DateTime DrawnAt;
@@ -304,6 +305,9 @@ public sealed partial class Plugin {
                         var name = file.Replace('/', '\\');
                         var slash = name.LastIndexOf('\\');
                         a.ModelOk = string.Equals(slash >= 0 ? name[(slash + 1)..] : name, $"m8146b0001_{TypePart(a.Skin)}.mdl", StringComparison.OrdinalIgnoreCase);
+                        // (...and in its own colour: one that took the slot of another colour's can come out with the other's
+                        // material - the same model, so it passed, and what's kept changed colour)
+                        if(a.ModelOk && LeashMaterialFile(a.Address) is { } material && WrongSkinMaterial(a.Skin, material)) { a.ModelOk = false; name = material; }
                         if(!a.ModelOk && a.FileChecked) { a.FileChecked = false; Log.Warning($"[leash] a cum stand-in is drawn with {name} now - hidden, its files given again"); }
                     }
                 }
@@ -325,7 +329,7 @@ public sealed partial class Plugin {
 
     /// <summary>A stand-in that's a prop of yours, not a leash on someone (the phone, the test toy, the drips): its "leashed" half
     /// a number of its own, not a character.</summary>
-    private static bool PropStandInSlot(nint leashed) => leashed == PhoneSlot || RemoteToySlot(leashed) || leashed == DpsPropSlot || leashed == DripSlot || leashed == PullRopeSlot || leashed == SquirtSlot || leashed == MilkSlot || leashed == DroolSlot || OtherLiveSlot(leashed) || Array.IndexOf(CumShotSlots, leashed) >= 0 || Array.IndexOf(CumStrandSlots, leashed) >= 0 || KeptSlot(leashed);
+    private static bool PropStandInSlot(nint leashed) => leashed == PhoneSlot || leashed == StickSlot || RemoteToySlot(leashed) || leashed == DpsPropSlot || leashed == DripSlot || leashed == PullRopeSlot || leashed == SquirtSlot || leashed == MilkSlot || leashed == DroolSlot || OtherLiveSlot(leashed) || Array.IndexOf(CumShotSlots, leashed) >= 0 || Array.IndexOf(CumStrandSlots, leashed) >= 0 || KeptSlot(leashed);
 
     /// <summary>Every frame (UI): leashes made for those who need one, and taken away when they don't any more.</summary>
     private unsafe void UpdateLeashActors() {
@@ -379,9 +383,12 @@ public sealed partial class Plugin {
             var obj = (GameObjectStruct*)a.Address;
             // (nameless and not targetable: it showed the name of the NPC it was copied from - "GATE Keeper")
             Nameless(a.Address);
+            if(a.Kind != ObjectKind.None) continue;   // (not itself yet: Penumbra goes by its kind)
             if(a.Stage == 0) {
                 // the leash's own files, for this object only - then it's drawn
                 if(!leashModAll && !config.LeashVanillaTest) {   // (the dev's crash test: left as the plain minion)
+                    // (none given its files while another is still loading its own - see where it's drawn)
+                    if((now - leashLastFirstDraw).TotalSeconds < 0.25) continue;
                     var collection = leashSkinCollections.TryGetValue(a.Skin, out var skinned) ? skinned : leashCollection;
                     var result = PenumbraFunc<Guid, int, bool, int>("Penumbra.AssignTemporaryCollection.V5", collection, obj->ObjectIndex, true);
                     Log.Warning($"[leash] object {obj->ObjectIndex}: Penumbra collection assigned ({result})");
@@ -399,6 +406,13 @@ public sealed partial class Plugin {
                 // strands' as long ropes)
                 if((now - leashLastFirstDraw).TotalSeconds < 0.25) continue;
                 leashLastFirstDraw = now;
+                // (its own files asked for again right before it's drawn: to Penumbra they're all the same nameless copy
+                // of you, so whichever was given its files last, all of them were drawn with those - of several made in
+                // one go, every one came out in the last one's colour)
+                if(!leashModAll && !config.LeashVanillaTest) {
+                    var own = leashSkinCollections.TryGetValue(a.Skin, out var ownSkin) ? ownSkin : leashCollection;
+                    try { PenumbraFunc<Guid, int, bool, int>("Penumbra.AssignTemporaryCollection.V5", own, obj->ObjectIndex, true); } catch(Exception) { }
+                }
                 // (the look's set again just before it's drawn - the game puts back the copied one's in between: it was
                 // drawn as the NPC it was copied from)
                 SetLeashLook((CharacterStruct*)a.Address);
@@ -430,8 +444,12 @@ public sealed partial class Plugin {
                 // (and one from our own leash folder - the plugin's temporary mod, no '|' in its path: several made at once got each
                 // other's files, a whole leash drawn where a toy or the phone should be - toy remote)
                 var ownFile = file.Contains('|') || name.Contains(Path.Combine(Plugin.ConfigDirectory, "leash") + '\\', StringComparison.OrdinalIgnoreCase);
-                if((!strict && !ownFile) || string.Equals(fileName, expected, StringComparison.OrdinalIgnoreCase) ||
-                   !fileName.StartsWith("m8146b0001", StringComparison.OrdinalIgnoreCase)) {
+                // (a cum stand-in in another colour's material - its own model, the other's files: given again the same way)
+                var material = CumType(TypePart(a.Skin)) ? LeashMaterialFile(a.Address) : null;
+                var wrongColour = material != null && WrongSkinMaterial(a.Skin, material);
+                if(wrongColour && string.Equals(fileName, expected, StringComparison.OrdinalIgnoreCase)) { fileName = FileNameOf(material!); expected = $"skin_{SkinFileName(a.Skin)}_*.mtrl"; }
+                if(!wrongColour && ((!strict && !ownFile) || string.Equals(fileName, expected, StringComparison.OrdinalIgnoreCase) ||
+                   !fileName.StartsWith("m8146b0001", StringComparison.OrdinalIgnoreCase))) {
                     a.FileChecked = true;   // (right - or not one of ours to judge: left be)
                 } else if((now - leashLastFirstDraw).TotalSeconds < 0.25) {
                     continue;   // (drawn again only once nothing else is loading - the same mix-up again, else)
@@ -480,7 +498,7 @@ public sealed partial class Plugin {
         var holder = key.Holder;
         if(Objects.LocalPlayer is not { } you) return;   // (set up from you, below - logging out: no leash made)
         var com = ClientObjectManager.Instance();
-        var index = com->CreateBattleCharacter();
+        var index = MakeCharacter(com);
         if(index == 0xFFFFFFFF) { Log.Warning("[leash] no free object slot for a leash"); return; }
         cloneIndices.Add((ushort)index);
         var made = com->GetObjectByIndex((ushort)index);
@@ -501,10 +519,48 @@ public sealed partial class Plugin {
         lock(leashActorsLock)
             leashActors[key] = new LeashActor { Index = (ushort)index, Address = (nint)made, ObjectIndex = obj->ObjectIndex, Territory = territory, WantedAt = now, Skin = skin, Asked = asked, AskedAgainAt = now };
         Log.Warning($"[leash] leash object made (object {obj->ObjectIndex}, kind {obj->ObjectKind}/{obj->SubKind}, model {leashModelChara}) for {NameOf(holder)}");
+        if(BrioHere()) KeepOutOfBrio(leashActors[key]);   // (only with Brio loaded: nobody else lists them)
+    }
+
+    private static DateTime brioLookedAt;
+    private static bool brioHere;
+
+    /// <summary>Whether Brio's loaded (looked up every few seconds).</summary>
+    private static bool BrioHere() {
+        var now = DateTime.UtcNow;
+        if((now - brioLookedAt).TotalSeconds < 5) return brioHere;
+        brioLookedAt = now;
+        brioHere = false;
+        try {
+            foreach(var p in Interface.InstalledPlugins) if(p.IsLoaded && p.InternalName == "Brio") { brioHere = true; break; }
+        } catch(Exception) { }
+        return brioHere;
+    }
+
+    /// <summary>One just made isn't an actor to Brio: it lists every character made, looked at once - at the start of the next
+    /// tick - and an accessory is all it leaves out. So it's one till then, and itself again (StandInKindsBack) before the
+    /// game's own update that tick. (Not drawn yet all that time)</summary>
+    private static unsafe void KeepOutOfBrio(LeashActor a) {
+        var obj = (GameObjectStruct*)a.Address;
+        a.Kind = obj->ObjectKind;
+        obj->ObjectKind = ObjectKind.Ornament;
+    }
+
+    /// <summary>(Every tick - after Brio's look, before the game's own update) the ones just made: themselves again.</summary>
+    private void StandInKindsBack() {
+        lock(leashActorsLock) foreach(var a in leashActors.Values) KindBack(a);
+    }
+
+    private static unsafe void KindBack(LeashActor a) {
+        if(a.Kind == ObjectKind.None) return;
+        var com = ClientObjectManager.Instance();
+        if(com != null && (nint)com->GetObjectByIndex(a.Index) == a.Address) ((GameObjectStruct*)a.Address)->ObjectKind = a.Kind;
+        a.Kind = ObjectKind.None;
     }
 
     private unsafe void RemoveLeashActor((nint, nint) key, LeashActor a) {
         lock(leashActorsLock) leashActors.Remove(key);
+        KindBack(a);   // (the game takes it away by its kind)
         DeleteCloneIndex(a.Index);
         Log.Warning($"[leash] leash object {a.ObjectIndex} taken away");
     }
@@ -657,6 +713,34 @@ public sealed partial class Plugin {
         if(model == null || model->ModelResourceHandle == null) return null;
         var name = ResourcePath(ref model->ModelResourceHandle->ResourceHandle.FileName);
         return string.IsNullOrEmpty(name) ? null : name;
+    }
+
+    /// <summary>The material its model is drawn with now (the file's name as the game holds it), if it has one loaded.</summary>
+    private static unsafe string? LeashMaterialFile(nint actor) {
+        var draw = ((GameObjectStruct*)actor)->DrawObject;
+        if(draw == null || draw->Object.GetObjectType() != FFXIVClientStructs.FFXIV.Client.Graphics.Scene.ObjectType.CharacterBase) return null;
+        var characterBase = (FFXIVClientStructs.FFXIV.Client.Graphics.Scene.CharacterBase*)draw;
+        if(characterBase->SlotCount <= 0 || characterBase->Models == null) return null;
+        var model = characterBase->Models[0];
+        if(model == null || model->MaterialCount <= 0 || model->Materials == null) return null;
+        var material = model->Materials[0];
+        if(material == null || material->MaterialResourceHandle == null) return null;
+        var name = ResourcePath(ref ((FFXIVClientStructs.FFXIV.Client.System.Resource.Handle.ResourceHandle*)material->MaterialResourceHandle)->FileName);
+        return string.IsNullOrEmpty(name) ? null : name;
+    }
+
+    private static string FileNameOf(string path) {
+        var name = path.Replace('/', '\\');
+        var slash = name.LastIndexOf('\\');
+        return slash >= 0 ? name[(slash + 1)..] : name;
+    }
+
+    /// <summary>Drawn with a material the plugin made ("skin_(look)_(n).mtrl") - but another look's, not this one's (any
+    /// writing of its own is its own; one that isn't the plugin's isn't judged).</summary>
+    private static bool WrongSkinMaterial(string skin, string file) {
+        var name = FileNameOf(file);
+        if(!name.StartsWith("skin_", StringComparison.OrdinalIgnoreCase)) return false;
+        return !string.Equals(name[..name.LastIndexOf('_')], "skin_" + SkinFileName(skin), StringComparison.OrdinalIgnoreCase);
     }
 
     private static unsafe bool HasLeashBones(nint actor) {

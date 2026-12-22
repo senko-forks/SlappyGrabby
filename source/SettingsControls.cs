@@ -7,6 +7,62 @@ using Dalamud.Interface;
 namespace GrabbySlappy;
 
 public sealed partial class Plugin {
+    private readonly ref struct PanelStyle {
+        private readonly bool dark;
+        public PanelStyle() {
+            ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding,5 * UiScale);
+            dark = ImGui.GetStyle().Colors[(int)ImGuiCol.WindowBg].Y <= 0.6f;
+            if(!dark) return;
+            ImGui.PushStyleColor(ImGuiCol.Button,SettingsWindow.ActionBackground);
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered,SettingsWindow.ActionHover(false));
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive,SettingsWindow.ActionHover(true));
+        }
+
+        public void Dispose() {
+            if(dark) ImGui.PopStyleColor(3);
+            ImGui.PopStyleVar();
+        }
+    }
+
+    private static readonly Vector4 PanelAccent = new(0.85f, 0.85f, 0.85f, 1f);
+    private static Vector4 PanelSelection => Vector4.Lerp(SettingsWindow.ActionBackground,PanelAccent,0.42f);
+
+    /// <summary>(After a panel button) a faint outline on one that's neither lit nor under the mouse - it had none.</summary>
+    private static void PanelOutline(bool lit) {
+        if(lit || ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) return;
+        ImGui.GetWindowDrawList().AddRect(ImGui.GetItemRectMin(), ImGui.GetItemRectMax(), ImGui.GetColorU32(new Vector4(1, 1, 1, .2f)), 5 * UiScale);
+    }
+
+    private static bool PanelChoice(string label, float width, bool selected, FontAwesomeIcon? icon = null) =>
+        SettingsWindow.ActionButton(label,icon,label,new Vector2(width,ImGui.GetFrameHeight()*1.14f),
+            selected,PanelAccent,PanelSelection);
+
+    private static void ExpressionNotice(float width, string title, string message) {
+        var em = ImGui.GetFontSize();
+        var at = ImGui.GetCursorScreenPos();
+        var wrap = width - 1.3f * em;
+        var size = new Vector2(width, 2.4f * em + ImGui.CalcTextSize(message, false, wrap).Y);
+        var draw = ImGui.GetWindowDrawList();
+        var accent = SettingsWindow.Amber;
+        draw.AddRectFilled(at, at + size, ImGui.GetColorU32(accent with { W = .13f }), .35f * em);
+        draw.AddRect(at, at + size, ImGui.GetColorU32(accent with { W = .55f }), .35f * em);
+        SettingsWindow.IconText(draw, at + new Vector2(1.1f, 1f) * em, FontAwesomeIcon.ExclamationTriangle, accent, 1f);
+        draw.AddText(at + new Vector2(2.1f, .5f) * em, ImGui.GetColorU32(accent), title);
+        draw.AddText(ImGui.GetFont(), em, at + new Vector2(.65f, 1.9f) * em, ImGui.GetColorU32(ImGuiCol.Text), message, wrap);
+        ImGui.Dummy(size);
+    }
+
+    private static void PanelHeading(string text, FontAwesomeIcon icon, float width) {
+        var at = ImGui.GetCursorScreenPos();
+        var em = ImGui.GetFontSize();
+        var draw = ImGui.GetWindowDrawList();
+        SettingsWindow.IconText(draw,at+new Vector2(em*0.55f,em*0.8f),icon,PanelAccent,0.94f);
+        draw.AddText(at+new Vector2(1.5f*em,0.3f*em),ImGui.GetColorU32(ImGuiCol.Text),text);
+        var start = ImGui.CalcTextSize(text).X+2.2f*em;
+        if(start < width) draw.AddLine(at+new Vector2(start,0.8f*em),at+new Vector2(width,0.8f*em),ImGui.GetColorU32(ImGuiCol.Separator));
+        ImGui.Dummy(new Vector2(width,em*1.6f));
+    }
+
     private sealed partial class OptionsWindow {
         // Keep all accents tied to the active theme. This is the only accent selection point.
         private static Vector4 Theme(ImGuiCol colour) => ImGui.GetStyle().Colors[(int)colour];
@@ -45,7 +101,17 @@ public sealed partial class Plugin {
         }
         private readonly Dictionary<string, Motion> transitions = new();
 
-        private bool Switch(Option option, ref float value, float width) {
+        internal bool EmoteSwitch(ref Settings.EmotePolicy value, float width, bool individual = false) {
+            float selected = (int)value;
+            ImGui.PushID("PairEmotes");
+            var changed = Switch(EmoteOption, ref selected, width, individual);
+            ImGui.PopID();
+            if(changed) value = (Settings.EmotePolicy)(int)selected;
+            if(!individual && ImGui.IsItemHovered()) PluginTip.Text(EmoteOption.Tip);
+            return changed;
+        }
+
+        private bool Switch(Option option, ref float value, float width, bool individual = false) {
             var count = option.Kind == Control.Permission ? 3 : 2;
             var height = ImGui.GetFrameHeight();
             var at = ImGui.GetCursorScreenPos();
@@ -57,11 +123,12 @@ public sealed partial class Plugin {
             var selected = option.Kind == Control.Touch ? (int)value / 2 : (int)value;
             var cell = width / count;
             var index = Math.Clamp((int)((ImGui.GetMousePos().X - at.X) / cell), 0, count - 1);
-            var changed = pressed && selected != index;
-            transitions.TryGetValue(option.Id, out var motion);
+            var changed = pressed && (individual || selected != index);
+            var key = individual ? "PersonalPairEmotes" : option.Id;
+            transitions.TryGetValue(key, out var motion);
             if(changed) {
                 motion = new Motion { From = motion.At(selected), Started = ImGui.GetTime() };
-                transitions[option.Id] = motion;
+                transitions[key] = motion;
                 selected = index;
                 value = option.Kind == Control.Touch ? selected * 2 : selected;
             }
@@ -70,7 +137,10 @@ public sealed partial class Plugin {
             draw.AddRectFilled(at, at + size, ImGui.GetColorU32(bg), radius);
             var pad = new Vector2(2 * Scale);
             var left = at + new Vector2(position * cell, 0);
-            draw.AddRectFilled(left + pad, left + new Vector2(cell,height) - pad, ImGui.GetColorU32(Accent), radius);
+            var min = left + pad;
+            var max = left + new Vector2(cell, height) - pad;
+            draw.AddRectFilled(min, max, ImGui.GetColorU32(Accent), radius);
+            draw.AddRect(min, max, ImGui.GetColorU32(SettingsWindow.White with { W = 0.65f }), radius);
             for(var i = 0; i < count; i++) {
                 var label = i == 0 ? "Allow" : i == count - 1 ? "Deny" : "Ask";
                 var centre = at + new Vector2((i + 0.5f) * cell, height / 2);
@@ -133,6 +203,7 @@ public sealed partial class Plugin {
         internal bool Consent(Settings config) {
             var changed = false;
             var width = Em * 13f;
+            var labelWidth = MathF.Max(Em * 7.5f, ImGui.CalcTextSize(EmoteOption.Title).X + 2 * Em);
             ImGui.TextUnformatted("Default permissions");
             ImGui.TextDisabled("Individual permissions take priority.");
             foreach(var option in Catalog) {
@@ -149,7 +220,7 @@ public sealed partial class Plugin {
                     ImGui.AlignTextToFramePadding();
                     ImGui.TextUnformatted(option.Title);
                 }
-                ImGui.SameLine(Em * 7.5f);
+                ImGui.SameLine(labelWidth);
                 changed |= ControlFor(option, config, width);
                 if(ImGui.IsItemHovered()) PluginTip.Text(option.Tip.Length == 0 ? option.Description : option.Tip);
                 ImGui.PopID();
@@ -157,7 +228,7 @@ public sealed partial class Plugin {
                     // (a sound as a request comes in: one of the game's chat sounds)
                     ImGui.AlignTextToFramePadding();
                     ImGui.TextUnformatted("Request sound");
-                    ImGui.SameLine(Em * 7.5f);
+                    ImGui.SameLine(labelWidth);
                     ImGui.SetNextItemWidth(width);
                     var sound = Math.Clamp(config.ConsentSound, 0, ConsentSounds.Length - 1);
                     if(ImGui.Combo("##requestSound", ref sound, ConsentSounds, ConsentSounds.Length)) { config.ConsentSound = sound; changed = true; PlayConsentSound(sound); }

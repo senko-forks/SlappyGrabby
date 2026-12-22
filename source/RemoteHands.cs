@@ -144,8 +144,9 @@ public sealed partial class Plugin {
         public (bool PussyOn, float Pussy, bool ButtOn, float Butt)? Holes;   // (DPS: their pussy, butthole open round it - how much)
         public (float From, float To)? BellyDepth;          // (where their belly starts to swell, and is all the way - m)
         public (bool On, float Strength, int Style, bool Tongue, bool Drool, int GiverStyle, bool GiverTongue)? Faces;
-        public (int Style, float Strength, bool Tongue, bool Drool)? IdleFace;   // their idle face (IdleFace.cs)
-        public float FaceTongueLift, IdleTongueLift;   // (their tongue tipped up / down, degrees - the DPS faces', the idle face's)
+        public (int Style, float Strength, bool Tongue, bool Drool, float Mouth, float Cheeks, int MouthStyle)? IdleFace;
+        public bool IdleFaceInEmotes = true;   // (their idle face worn over an animation's own expression too - as they set it)
+        public float FaceTongueLift, FaceTongueSide, IdleTongueLift, IdleTongueSide;   // (their tongue tipped up / down, degrees - the DPS faces', the idle face's)
         public Vector3 FaceLipRest, FaceTongueRest;
         public (bool On, int Voice, float Volume, float Rate)? Moan;    // (their moans - Moans.cs)
         public (bool On, float At, float Give)? Knot;        // (their shaft's knot - Knot.cs)
@@ -174,17 +175,24 @@ public sealed partial class Plugin {
         public bool GrabCrouch;                              // (they crouch and kneel to reach what they grab - their own setting)
         public int KissSounds;
         public bool PhoneUp;                                 // (their selfie phone up - Phone.cs)
-        public Vector3 PhoneOffset;
+        public readonly PhoneGlide PhoneGlide = new();        // (where they say it is, played back smoothly - the four below as it's drawn now)
         public string PhoneLook = string.Empty;
+        public Vector3? PhoneStick;   // (their selfie stick: from the grip to its far end, their body's frame - null: none)
+        public float PhoneStickSwing = StickSwingUsual;   // (how far their elbow's swung out, holding the stick - radians)
+        public Vector3? PhoneFaces;   // (the way its screen faces in a selfie, their body's frame - null: at their face)
         public PhonePose? PhoneHeld;                         // (how they hold it - their "Me"; null: an older plugin, yours used)
-        public Vector3 PhoneOffsetShown = new(float.NaN);   // (where their phone's drawn - eased to PhoneOffset)
-        public Vector3 PhoneGlideFrom = new(float.NaN);      // (a new spot from them: glided to from where it was drawn, over about the time since the last)
-        public DateTime PhoneGlideAt, PhoneChangedAt;
-        public float PhoneGlideTakes = 0.25f;
+        public Vector3 PhoneOffsetShown = new(float.NaN);
+        public bool PhoneLevel;                              // (said from the way they face, their lean left out - a selfie)
+        public float PhoneLevelShown;
+        public bool PhoneFilming;                            // (they film with its back camera - PhoneBack.cs)
         public float[]? PhoneHeldShown;
         public int Sign;                                     // (the hand sign they're making - HandSigns.cs; 0: none)
         public SignPlace? SignHeld;
         public SignChoice? RaisedSign;
+        public Vector3? PointAim;
+        public DuoState? Duo;
+        public int AnsweredDuoToken;
+        public (int Token, DuoStage Stage, bool Parsed) LastDuoTrace;
         public readonly (Vector3 Move, Quaternion Turn, Vector3 Elbow)?[] SignEdit = new (Vector3, Quaternion, Vector3)?[2];   // (their sign's edit, each hand: SignEdit.cs)
         public ushort Face;                                  // (the face pose they hold - Expressions.cs; 0: none)
         public int FacePlays;                      // (how their hold's drawn - eased to PhoneHeld, not snapped)
@@ -351,6 +359,7 @@ public sealed partial class Plugin {
         if(!config.GrabTwist) text.Append(",\"gtw\":0");   // ("gtw": "gt" is Grab Tits' too - sent after this, it was the one read)
         text.Append(HoldNudgeState());
         text.Append(HoldChainState());   // (your hair: not to be grabbed)
+        text.Append(DuoPacket());
         if(!config.KissCrouch) text.Append(",\"kc\":0");   // (your legs take no part in a kiss on your lips)
         if(config.GrabCrouchOn) text.Append(",\"gc\":1");   // (you crouch and kneel to reach a grab: pairs see you do it)
         if(holdPoseStep != 0 || holdPoseAt > 0) text.Append(",\"hps\":").Append(holdPoseStep);
@@ -392,16 +401,21 @@ public sealed partial class Plugin {
         var state = HandsState();
         // (a page of the cum on you, if one's due and there's room for it beside the rest: it goes even with nothing else
         // changed - CumKeepSync.cs)
-        var page = state.Length <= MaxStateLength ? KeptSyncState(MaxStateLength - state.Length) : string.Empty;
+        // Timestamp only outgoing snapshots, never the state used for change detection.
+        var stamp = duoState is { Preview: null } && config.Enabled
+            ? FormattableString.Invariant($",\"duoSent\":{DuoNow}") : string.Empty;
+        var room = MaxStateLength - state.Length - stamp.Length;
+        var page = room >= 0 ? KeptSyncState(room) : string.Empty;
         if(state == lastSentState && page.Length == 0) return;
-        if(state.Length > MaxStateLength) {
-            if(!stateTooBigSaid) { stateTooBigSaid = true; Log.Warning($"[sync] what you hold is too much to send ({state.Length} characters) - not sent"); }
+        if(room < 0) {
+            if(!stateTooBigSaid) { stateTooBigSaid = true; Log.Warning($"[sync] what you hold is too much to send ({state.Length + stamp.Length} characters) - not sent"); }
             return;
         }
         stateTooBigSaid = false;
         lastStateAt = DateTime.UtcNow;
         lastSentState = state;
-        sync.Send("{\"t\":\"state\",\"d\":" + (page.Length > 0 ? state[..^1] + page + "}" : state) + "}");
+        sync.Send("{\"t\":\"state\",\"d\":" + (page.Length + stamp.Length > 0 ? state[..^1] + stamp + page + "}" : state) + "}");
+        if (stamp.Length > 0) TraceDuoSent();
     }
 
     // ------------------------------------------------------------------ theirs

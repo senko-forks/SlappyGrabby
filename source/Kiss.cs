@@ -233,9 +233,9 @@ public sealed partial class Plugin {
         var mouse = ImGui.GetMousePos();
         var over = ImGui.IsWindowHovered();
         // (the right button, the hand lock on: the kiss is let go of)
-        if(over && handClicked[1] && (KissLockOn || kissLocked)) { kissMine = null; kissLocked = false; kissTilt = default; }
+        if(over && handButtonClicked[1] && (KissLockOn || kissLocked)) { kissMine = null; kissLocked = false; kissTilt = default; }
         // the left button: down on a spot, the lips go there and stay; the middle one: they follow the mouse over the skin
-        var left = handDown[0] && (kissHeldDown || over);
+        var left = handButton[0] && (kissHeldDown || over);
         var slide = slideDown && (kissHeldDown || over);
         var down = left || slide;
         var pressed = down && !kissHeldDown;
@@ -525,6 +525,7 @@ public sealed partial class Plugin {
         HeadTrace("tits");
         using(Time("kiss: stances held")) { HandsBowsLeft(); KissStancesHold(); }
         HeadTrace("legs");
+        using(Time("kiss: phones after")) ApplyPhonesLate();
         using(Time("kiss: hands after")) { CarryHandsAfterKiss(kissDone); HandsAfterKiss(); }
         HeadTrace("hands-after");
         using(Time("kiss: record")) KissRecord();
@@ -1271,6 +1272,7 @@ public sealed partial class Plugin {
     private unsafe void KissDone(nint actor, Body body, hkaPose* pose, int count) {
         kissDone.Add(actor);
         BodyFor(actor).KissPosedFrame = renderFrame;
+        NoteLowered(actor, kissTouched);
         foreach(var index in kissTouched) {
             if(index < 0 || index >= count) continue;
             var bone = BoneAt(pose, index, hkaPose.PropagateOrNot.DontPropagate);

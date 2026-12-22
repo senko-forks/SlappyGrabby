@@ -13,7 +13,7 @@ namespace GrabbySlappy;
 
 [Serializable]
 public sealed class Settings : IPluginConfiguration {
-    public int Version { get; set; } = 37;
+    public int Version { get; set; } = 48;
     public bool Enabled = true;
     public bool InGpose = true, InDuty = false;   // also works in GPose / in duties (never in combat)
     public int Key = (int)VirtualKey.MENU;      // hold this to grab / slap (Alt to start)
@@ -40,6 +40,8 @@ public sealed class Settings : IPluginConfiguration {
     // what someone you haven't set anything for starts with (the cog's Consent tab): asked each time unless ticked - grabs and slaps shown unless unticked
     public bool DefHandsOk, DefLeashOk, DefCarryOk, DefKissOk, DefUndressOk, DefDpsOk;
     public bool DefTouchOk = true;
+    public enum EmotePolicy { Allow, Ask, Deny }
+    public EmotePolicy PairEmotes = EmotePolicy.Ask;
     // (a default left unticked: its requests said no to at once - no prompt shown. Only while that default's unticked)
     public bool AutoDenyHands, AutoDenyLeash, AutoDenyCarry, AutoDenyKiss, AutoDenyUndress, AutoDenyDps;
     public enum ConsentDisplay { DalamudToast, CenteredWindow }
@@ -250,11 +252,21 @@ public sealed class Settings : IPluginConfiguration {
     public bool FacesOn = true;                 // reactive faces in a DPS (Faces.cs)...
     public float FaceStrength = 1f;             // ...this strong (0 to 1.5)
     public Dictionary<string, float[]> SignEdits = new();   // hand signs' edits: "sign:side" - a move (arm lengths) and a turn, in the body's frame (SignEdit.cs)
+    public bool PreserveEmotion, PreserveSign;
     public int IdleFace;                        // an idle face: a face style worn out of a DPS too (IdleFace.cs) - 0: none
     public float IdleFaceStrength = 0.8f;       // ...this strong (0.05 to 5)
+    public bool IdleFaceLinked;   // (off: the upper face, mouth and cheeks each their own strength)
+    public float IdleMouthStrength = 0.8f;
+    public float IdleFaceTongueSide;         // (the idle face's tongue swung left (-) or right (+), degrees)
+    public float IdleCheekStrength = 0.8f;   // (unlinked: the cheeks' own strength)
+    public bool IdleFaceInEmotes;            // (the idle face worn over an animation's own expression too - off: it gives way while one plays)
+    public bool IdleFaceCombine;             // (two expressions: the eyes from one, the mouth and cheeks from another)
+    public int IdleFaceMouth;                // (combined: the mouth's expression - 0: none, the mouth left as it is)
+    public List<IdleFacePreset>? IdleFaceFavorites = new();   // (saved idle faces, by name - IdleFace.cs)
     public bool IdleFaceTongue, IdleFaceDrool;  // ...the tongue out; drool off the lips (or the tongue)
     public float IdleFaceTongueLift;            // ...the tongue tipped up (+) or down (-), degrees
     public float FaceTongueLift;                // the DPS faces' tongue tipped up (+) or down (-), degrees
+    public float FaceTongueSide;                // ...and swung left (-) or right (+), degrees
     public int FaceStyle;                        // Receiver retains the original saved field names.
     public bool FaceTongue;
     public int FaceGiverStyle;
@@ -408,10 +420,11 @@ public sealed class Settings : IPluginConfiguration {
     public bool DpsShowSpots = true;            // your spots shown on you - while their settings are open in the DPS tab
     public DpsHole[]? DpsHoles;                 // your three spots: pussy, butthole, mouth (Dps.cs)
     public System.Numerics.Vector2? FightBarAt;                 // (the fight bar moved: its corner, as a share of the screen; null: bottom middle)
+    public bool PhoneStick;                    // (the selfie stick out: the phone on its far end, the hand on its grip)
+    public float PhoneStickLength = .55f;      // (...this long past arm's reach, metres - the wheel)
     public System.Numerics.Vector2? PhoneBarAt;                 // (the phone's bars moved: their corner, as a share of the screen; null: bottom middle)
     public Dictionary<string, System.Numerics.Vector2> PhoneCamRace = new() { ["Lalafell F"] = new(-0.011f, 0.167f), ["Lalafell M"] = new(-0.011f, 0.167f) };   // (the selfie camera per race / body: right (X), up (Y) - as drawn, times your size)
-    public float PhoneCamHeight = -0.274f;                           // (the selfie / back camera straight up (+) or down (-) - world up, times your size)
-    public float PhoneSitDown = 0.2f;
+    public float PhoneCamHeight, PhoneSitDown, PhoneShake = 1f;   // (the back camera's shake as you walk: 0 none)
     public bool PhoneLight = true;                              // (the phone's light while its camera's up - only you see it)
     public float PhoneLightBrightness = 0.1f, PhoneLightRange = 3f, PhoneLightOut = 0f;   // (how bright, how far it reaches (x size), out from the lens toward the face (m, x size))
     public System.Numerics.Vector3 PhoneLightColour = new(1f, 0.95f, 0.88f);   // (its colour - a warm white)                           // (the phone camera brought down while sat - /sit, /groundsit)
@@ -424,13 +437,16 @@ public sealed class Settings : IPluginConfiguration {
     public int StatImpactsGiven, StatImpactsTaken;
     public int StatFilled, StatCame, StatClimaxes;   // (filled up by a pair; came yourself (shot); climaxes of any kind)
     public int StatSucksGiven, StatSucksTaken, StatUndressed, StatKills, StatDeaths, StatHugsGiven, StatHugsTaken, StatStrokesGiven, StatStrokesTaken;   // (DPS impacts - saved now and then, not on each one)
-    public bool PhoneGrid = true;               // the phone's grid (and black outside the shot) in Selfie / Back - the bar's "Grid"
+    public bool PhoneGrid = true, PhonePortrait, PhoneSquare;   // (the last two: from before there were more shapes - read once, into the one below)
+    public string PhoneShape = "16:9";          // (the shot's shape - PhoneCaption.cs)
+    public float PhoneTextAt = .62f, PhoneTextTall = 1f;   // (the text on the shot: how far down it, how tall its bar - times the text's own)
+    public bool PhoneCrowd;                    // (everyone around looks at the camera - on your screen only)
+    public float PhoneCrowdWithin = 8f;        // (...everyone this near you, metres)
     public bool PhoneRightHand;                 // the phone in the right hand: every mode's setup mirrored
     public int PhoneAimKey = (int)VirtualKey.SHIFT;   // held in Selfie: the phone stays where it's held, the camera turns its view (down over your body); a tap: back on your face. 0 = not set
-    public bool PhoneNoticeOff;                 // the phone's "very unfinished" heads-up: don't show it again
     // the phone camera's field of view - radians, as the game (and Cammy) have it: the game's own is 0.78, zooming in to
     // 0.69. As it comes out, and how far the wheel zooms in / out (a notch: the game's own step, 5 degrees)
-    public float PhoneFovStart = 0.78f, PhoneFovLeast = 0.4f, PhoneFovMost = 0.78f;
+    public float PhoneFovStart = .92f, PhoneFovLeast = .4f, PhoneFovMost = 1.35f;
     public System.Numerics.Vector3? PhoneCaseColor = new(1f, 0.74545455f, 0.9884299f);   // the selfie phone: its case's colour (sRGB)
     public float PhoneSize = 1f, PhoneReach = 0.29f, PhoneFingerOpen = 0.45f, PhoneBackOut = 0.03f, PhoneAlong = 0.026f, PhonePalmOut = 0.069f;
     // (the phone in the hand: across it, its own turn; the hand / arm holding it; where "Me" holds it; the head looking at it)
@@ -439,7 +455,7 @@ public sealed class Settings : IPluginConfiguration {
     public float PhoneFingerBend = 3f, PhoneThumbBend = 1.1f, PhoneThumbAcross = -1f;
     public float PhoneMeX = 0.133f, PhoneMeY = 0.157f, PhoneMeZ = 0.301f, PhoneDistance = 0.82f;
     public bool PhoneLook = true, PhoneEyes = true, PhoneHideUi = true, PhoneGuideSquare, PhoneGuideWide, PhoneHideHand = true;
-    public float PhoneCamToward = -0.072f, PhoneCamUp = 0.297f, PhoneCamSide = -0.138f, PhoneSelfieLeft = 89f, PhoneSelfieRight = 15f, PhoneSelfieUp = 74f, PhoneSelfieDown = 60f, PhoneSelfieLowFar = 1f, PhoneArmDown, PhoneArmForward, PhoneArmSide, PhoneArmStretch = 0.89f, PhoneShoulderShare = 0.3f, PhoneShoulderMost = 31f;
+    public float PhoneCamToward = -0.072f, PhoneCamUp, PhoneCamSide, PhoneSelfieLeft = 190f, PhoneSelfieRight = 170f, PhoneSelfieUp = 84f, PhoneSelfieDown = 82f, PhoneSelfieLowFar = 1f, PhoneArmDown, PhoneArmForward, PhoneArmSide, PhoneArmStretch = 0.89f, PhoneShoulderShare = 0.3f, PhoneShoulderMost = 31f;
     public bool PhoneFlipCamera;   // (experimental: the selfie camera set by hand - rolls / flips with your body)   // (the selfie camera off the phone - the arm stays where it is)
     public float PhoneEyesMost = 28f, PhoneEyesAimUp = -13f, PhoneEyesAimSide = 11f, PhoneHoldUp, PhoneHoldForward;
     public float PhoneChestShare = 0.12f, PhoneNeckShare = 0.5f, PhoneLookMost = 93f, PhoneEyesUp = -0.05f, PhoneEyesForward = -0.05f;
@@ -495,6 +511,7 @@ public sealed class Settings : IPluginConfiguration {
     public float ToysPlapsStrength = 1f;        // ...this strong (of the max)
     public bool ToysDepthTaken = true, ToysDepthGiven;   // DPS depth: the deeper, the stronger - in you / yours in someone...
     public float ToysDepthStrength = 0.5f;      // ...this strong (of the max)
+    public bool ToysDepthMouth = true, ToysDepthTits = true, ToysDepthHands = true;   // ...the strokes of a mouth, breasts, a hand too
     public bool ToysSlapsTaken = true, ToysSlapsGiven;   // slaps: a buzz each - on you / by you...
     public float ToysSlapsStrength = 0.8f;      // ...this strong (of the max)
     public HashSet<string> ToysDevicesOff = new();   // toys unticked (by name): left alone
@@ -579,6 +596,7 @@ public sealed partial class Plugin : IDalamudPlugin {
 
     public Plugin() {
         mainConfig = Configs.LoadForType<Settings>(ConfigName) ?? new Settings();
+        if(!mainConfig.PreserveEmotion) mainConfig.IdleFace = mainConfig.IdleFaceMouth = 0;
         // (the leash skins: no glow - any tuned with some had it put to 0, once)
         if(!config.LeashGlowCleared) {
             if(config.LeashSkinLooks != null) foreach(var look in config.LeashSkinLooks.Values) if(look != null) look.Glow = 0;
@@ -936,6 +954,72 @@ public sealed partial class Plugin : IDalamudPlugin {
             config.Version = 37;
             Save();
         }
+        if(config.Version < 38) {
+            PhonePose.Upgrade(config);
+            if(config.SignPlaces.TryGetValue("middle", out var middle) && middle is {
+                Dist: .145f, Side: .086f, Up: -.04f, Turn: -75, Tilt: -50, UpperTwist: -5, ForeTwist: -123 })
+                config.SignPlaces["middle"] = SignDefault(5);
+            config.Version = 38;
+            Save();
+        }
+        if(config.Version < 39) {
+            PhonePose.UpgradeTracking(config.PhoneSelfie);
+            PhonePose.UpgradeTracking(config.PhoneSeen);
+            config.Version = 39;
+            Save();
+        }
+        if(config.Version < 40) {
+            // (the selfie's shoulder: the collarbone went up to 43 degrees with the arm - the shoulder looked broken)
+            PhonePose.UpgradeShoulder(config.PhoneSelfie);
+            PhonePose.UpgradeShoulder(config.PhoneSeen);
+            config.Version = 40;
+            Save();
+        }
+        if(config.Version < 41) {
+            // (the hand signs' placements made the defaults: saved edits that are just those, taken out)
+            DropDefaultSignEdits(config);
+            config.Version = 41;
+            Save();
+        }
+        if(config.Version < 42) {
+            // (the idle face gives way to an animation's own expression unless set not to: off for everyone to begin with)
+            config.IdleFaceInEmotes = false;
+            config.Version = 42;
+            Save();
+        }
+        if(config.Version < 43) {
+            // (the selfie's reach round each side: further, now the back turns with it - only where still as it came)
+            if(config.PhoneSelfieLeft == 89f) config.PhoneSelfieLeft = 110f;
+            if(config.PhoneSelfieRight == 42f) config.PhoneSelfieRight = 62f;
+            config.Version = 43;
+            Save();
+        }
+        if(config.Version < 44) {
+            // (further still, now the hips turn too - only where still as it came)
+            if(config.PhoneSelfieLeft == 110f) config.PhoneSelfieLeft = 150f;
+            if(config.PhoneSelfieRight == 62f) config.PhoneSelfieRight = 110f;
+            config.Version = 44;
+            Save();
+        }
+        if(config.Version < 45) {
+            // (the hips and back turn further: the phone goes right round behind you on its own side, nearly on the other)
+            if(config.PhoneSelfieLeft == 150f) config.PhoneSelfieLeft = 190f;
+            if(config.PhoneSelfieRight == 110f) config.PhoneSelfieRight = 170f;
+            config.Version = 45;
+            Save();
+        }
+        if(config.Version < 47) {
+            // (the phone round behind you: the eyes go on to it where the head stops - still as it came: turned up)
+            foreach(var pose in new[] { config.PhoneSelfie, config.PhoneSeen }) if(pose.EyesMost is 34 or 58) pose.EyesMost = 48;
+            config.Version = 47;
+            Save();
+        }
+        if(config.Version < 48) {
+            // (the shot's shape: one of many now)
+            config.PhoneShape = config.PhoneSquare ? "1:1" : config.PhonePortrait ? "9:16" : "16:9";
+            config.Version = 48;
+            Save();
+        }
         settingsWindow = new SettingsWindow(this);
         windows.AddWindow(settingsWindow);
         windows.AddWindow(pairPermissions = new PairPermissionsWindow(this));
@@ -1105,8 +1189,13 @@ public sealed partial class Plugin : IDalamudPlugin {
                 else if(arg.Equals("dangle", StringComparison.OrdinalIgnoreCase)) dangleWindow.Toggle();
                 else if(arg.Equals("faces", StringComparison.OrdinalIgnoreCase) || arg.Equals("face", StringComparison.OrdinalIgnoreCase)) idleFaceWindow.Toggle();
                 else if(arg.Equals("signs", StringComparison.OrdinalIgnoreCase)) signsWindow.Toggle();
-                else if(arg.Equals("signs off", StringComparison.OrdinalIgnoreCase)) characterSign = PairedSign(characterSign.Kind) || SuggestiveSign(characterSign.Kind)
-                    ? characterSign with { Kind = Gesture.None, Height = 0, Width = 0, Reach = 0, Tilt = 0 } : characterSign with { Kind = Gesture.None };
+                else if(arg.Equals("photo", StringComparison.OrdinalIgnoreCase)) { if(phoneUp) TakePhonePhoto(); else Say("[Slappy & Grabby] take the phone out first: /slappy phone."); }
+                else if(arg.Equals("signs off", StringComparison.OrdinalIgnoreCase)) LowerSign();
+                else if(arg.StartsWith("face ", StringComparison.OrdinalIgnoreCase) && !arg.Equals("face record", StringComparison.OrdinalIgnoreCase) &&
+                        !arg.Equals("face capture", StringComparison.OrdinalIgnoreCase)) FaceByName(arg[5..].Trim());
+                else if(arg.StartsWith("sign ", StringComparison.OrdinalIgnoreCase)) SignByName(arg[5..].Trim());
+                else if(arg.StartsWith("pose ", StringComparison.OrdinalIgnoreCase)) SignByName(arg[5..].Trim());
+                else if(arg.StartsWith("emote ", StringComparison.OrdinalIgnoreCase) && !arg.Equals("emote record", StringComparison.OrdinalIgnoreCase)) SignByName(arg[6..].Trim());
                 else if(arg.Equals("emote record", StringComparison.OrdinalIgnoreCase)) { if(IsDev()) EmoteRecordCommand(); }
                 else if(arg.Equals("timeline", StringComparison.OrdinalIgnoreCase)) { if(IsDev()) timelineWindow.Toggle(); }
                 else if(arg.Equals("dps dev", StringComparison.OrdinalIgnoreCase)) dpsDevWindow.Toggle();
@@ -1159,8 +1248,7 @@ public sealed partial class Plugin : IDalamudPlugin {
             });
         try {
             var address = Scanner.ScanText(RenderSignature);
-            renderHook = Interop.HookFromAddress<RenderDelegate>(address, OnRender);
-            renderHook.Enable();
+            HookRender(address);
         } catch(Exception ex) {
             hookProblem = "Couldn't hook into the game's rendering (a game update may have moved it). Grabbing is off.";
             Log.Error(ex, "Render hook failed.");
@@ -1185,7 +1273,9 @@ public sealed partial class Plugin : IDalamudPlugin {
         objectsGoing = true;   // (unloading: our objects go at once, not queued for a bone update that won't come)
         // (each step on its own: one that fails doesn't leave a hook or a handler behind in code that's gone)
         void Step(Action step) { try { step(); } catch(Exception ex) { try { Log.Warning($"[unload] {ex.Message}"); } catch(Exception) { } } }
-        Step(() => { renderHook?.Disable(); renderHook?.Dispose(); });
+        Step(UnhookRender);
+        Step(() => ResetCharacterEffects(true));
+        Step(RestoreDpsSpeed);
         Step(() => CloseConsentToasts(true));
         Step(CloseNoteToasts);
         Step(RemoveNoteBars);
@@ -1195,8 +1285,10 @@ public sealed partial class Plugin : IDalamudPlugin {
         Step(() => PutPartsBack());   // (partial undressing: our temporary mod settings don't outlive us)
         Step(StopWalkHook);
         Step(StopLookAtHook);
+        Step(() => PhoneCollision(false));
         Step(StopPhoneCameraHook);
         Step(StopFlipCameraHook);
+        Step(StopPhoneSnap);
         Step(StopPhoneMouse);
         Step(StopCrashTrace);
         Step(() => Interface.UiBuilder.Draw -= OnDraw);
@@ -1272,6 +1364,27 @@ public sealed partial class Plugin : IDalamudPlugin {
     private DateTime offAt;   // (when the plugin was turned off - default while it's on)
 
     /// <summary>The plugin turned off: everything stops as STOP ALL does - hugs, the phone, a fight too.</summary>
+    private void LowerSign() {
+        signEditOn = false;
+        duoState = null;
+        characterSign = characterSign with { Kind = Gesture.None, Height = 0, Width = 0, Reach = 0, Tilt = 0 };
+    }
+
+    private void ResetCharacterEffects(bool sessionEnding) {
+        var oldFace = mainConfig.IdleFace;
+        ClearCharacterSelections(sessionEnding);
+        if(signEditDirty) EndSignDrag();
+        else if(mainConfig.IdleFace != oldFace) Save();
+    }
+
+    private void ClearCharacterSelections(bool sessionEnding) {
+        signEditOn = signGizmoBusy = false;
+        signGizmoDrag = (-1, false);
+        droolPick = null;
+        if(sessionEnding || !mainConfig.PreserveSign) LowerSign();
+        if(!mainConfig.PreserveEmotion) mainConfig.IdleFace = mainConfig.IdleFaceMouth = 0;
+    }
+
     private void TurnOffEverything() {
         LetGoOfEverything("plugin turned off");
         try { StopToys(); } catch(Exception) { }
@@ -1312,7 +1425,13 @@ public sealed partial class Plugin : IDalamudPlugin {
         Step("status notes", UpdateStatusNotes, () => { CloseNoteToasts(); RemoveNoteBars(); });
         // (the plugin turned off: everything lets go, the pairs told - then sync disconnects and nothing more runs)
         if(!config.Enabled) {
-            if(offAt == default) { offAt = DateTime.UtcNow; Step("turn off", TurnOffEverything); }
+            duoState = null;
+            if(offAt == default) {
+                offAt = DateTime.UtcNow;
+                Step("reset character effects", () => ResetCharacterEffects(false));
+                Step("turn off", TurnOffEverything);
+                Step("restore DPS speed", RestoreDpsSpeed);
+            }
             if((DateTime.UtcNow - offAt).TotalSeconds < 1.5) Step("sync", UpdateSync);   // (the let go sent first)
             else if(sync != null) StopSync();
         } else {
@@ -1321,6 +1440,7 @@ public sealed partial class Plugin : IDalamudPlugin {
         Step("floor probe", UpdateFloorProbe);
         Step("sync", UpdateSync);
         Step("hand consent", UpdateHandConsent);
+        Step("pair emotes", UpdateDuo);
         Step("leash consent", UpdateLeashConsent);
         Step("balloons off", DespawnFloatedOff);
         Step("lead", () => {
@@ -1388,6 +1508,7 @@ public sealed partial class Plugin : IDalamudPlugin {
         Step("sound demo", SoundDemoBeat);
         Step("sounds", UpdateSounds);
         Step("leash actors", UpdateLeashActors);
+        Step("render order", KeepRenderOrder);
         Step("phone", UpdatePhone);
         Step("sign handles", () => { DrawSignGizmos(); DrawDpsHandGizmos(); DrawHandDemoWall(); });
         Step("interaction", () => { selfTargeting = Targets.Target != null || Targets.SoftTarget != null; if(fightMe.Down || UpdateDroolPick() || signGizmoBusy) return; if(!UpdateDpsPick() && !UpdatePenisTipPick() && !UpdateFluidPick() && !UpdateLipsPick() && !UpdateCumAim() && !UpdateNippleSpot() && !UpdateMinionSpot() && !UpdateLeashSpot() && !UpdateLeashClick() && !UpdateYankClick()) UpdateInteractionAs(); }, EndGrab);
@@ -1402,7 +1523,6 @@ public sealed partial class Plugin : IDalamudPlugin {
         SlowStep("windows", windowsStart);
         Step("consent notifications", () => CloseConsentToasts());
         try { DrawPhoneScreen(); } catch(Exception ex) { Log.Error(ex, "Slappy & Grabby phone screen failed."); PutPhoneAway(); }
-        try { DrawPhoneNotice(); } catch(Exception ex) { Log.Error(ex, "Slappy & Grabby phone notice failed."); phoneNoticeOpen = false; }
     }
 
     /// <summary>Characters can be posed this frame: logged in, not logging out, not between areas - while the game's
@@ -1418,6 +1538,8 @@ public sealed partial class Plugin : IDalamudPlugin {
         ClearPairAudio();
         void Try(Action step) { try { step(); } catch(Exception ex) { Log.Warning($"[logout] {ex.Message}"); } }
         Try(() => CloseConsentToasts(true));
+        Try(() => ResetCharacterEffects(true));
+        Try(RestoreDpsSpeed);
         Try(() => LetGoOfEverything("logged out"));
         Try(StopToys);
         Try(HugRelease);
@@ -1439,6 +1561,7 @@ public sealed partial class Plugin : IDalamudPlugin {
 
     private nint OnRender(nint a1, nint a2, nint a3, int a4) {
         inBoneUpdate = true;
+        LookAtRenderOrder();
         try { return OnRenderBones(a1, a2, a3, a4); } finally { inBoneUpdate = false; }
     }
 
@@ -1453,6 +1576,7 @@ public sealed partial class Plugin : IDalamudPlugin {
             FaceRecordFrame();
             LegTrace("start");
             HeadTrace("start");
+            using(Time("hair start")) HairStart();   // (first: the hair as the game left it)
             LayTestClone();
             LayActors();
             HeadTrace("lay");
@@ -1497,10 +1621,12 @@ public sealed partial class Plugin : IDalamudPlugin {
                 PoseClimaxShafts();
             }
             using(Time("finger follow")) { ApplyFingerFollow(); FollowStrokeGrips(); }
+            using(Time("leash: tied")) TieLeashes();   // (last: the hands and collars as they've ended up)
             HeadTrace("finger-follow");
             ExpressionCaptureNow();   // (dev: your face as posed, taken before ours goes on it)
             FaceCaptureFrame();       // (dev: /slappy face capture - the game's expressions, one after another, named)
             using(Time("faces")) ApplyFaceMoods();
+            using(Time("hair")) HairEnd();           // (the heads as posed: their hair hung from them)
             HeadTrace("faces");
             using(Time("mouth")) { ApplyMouths(); ApplyHoles(); ApplyClits(); }
             HeadTrace("mouth");

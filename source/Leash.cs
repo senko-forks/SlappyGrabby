@@ -538,7 +538,7 @@ public sealed partial class Plugin {
             starts[index] = start;
         }
         if(done || degrees <= 0.01f) {
-            foreach(var index in starts.Keys) if(!HandsPosed(actor, index)) body.Last.Remove(index);
+            foreach(var index in starts.Keys) if(!HandsPosed(actor, index) && !Lowered(actor, index)) body.Last.Remove(index);
             return;
         }
         if(!Read(pose, waist, out var waistAt, out _) || !Read(pose, neck, out var neckAt, out _)) return;
@@ -1125,7 +1125,8 @@ public sealed partial class Plugin {
 
     // ------------------------------------------------------------------ every frame (bone update)
 
-    /// <summary>Every frame, after the hands: each leash's bones - the clip at the throat, the handle in the fist.</summary>
+    /// <summary>Every frame, after the hands: the arms holding leashes, and which leashes there are - they're tied on once
+    /// every body's where it's going to be (TieLeashes, PhoneCarry.cs).</summary>
     private const float LeashShownWithin = 32f;   // (others' leashes: shown this far from the camera, m)
 
     /// <summary>A pair's leash too far off to show: both ends past 32 m from the camera (never yours, nor anyone near you).
@@ -1137,6 +1138,7 @@ public sealed partial class Plugin {
         var now = DateTime.UtcNow;
         leashCancelled.Clear();
         leashFistPosed.Clear();
+        ropesNow.Clear();
         var posed = new HashSet<nint>();
         void One(nint holder, int side, nint leashed, int slot = 0) {
             if(holder == 0) return;
@@ -1151,7 +1153,7 @@ public sealed partial class Plugin {
                 if(other != 0 && ropes.Remove((holder, other), out var carried)) {
                     ropes[(holder, leashed)] = rope = carried;
                     rope.SeenAt = now;
-                    PoseLeash(rope, holder, side, leashed, minion, slot);
+                    ropesNow.Add((rope, holder, side, leashed, minion, slot));
                     return;
                 }
                 ropes[(holder, leashed)] = rope = new LeashRope();
@@ -1164,7 +1166,7 @@ public sealed partial class Plugin {
                 }
             }
             rope.SeenAt = now;
-            PoseLeash(rope, holder, side, leashed, minion, slot);
+            ropesNow.Add((rope, holder, side, leashed, minion, slot));
         }
         var carrying = new List<nint>();
         var fists = new List<(nint Who, bool Left, bool Right)>();
@@ -1283,8 +1285,10 @@ public sealed partial class Plugin {
             }
             deltaActors = all.ToArray();
         }
-        ApplySigns();
         ApplyPhones(posed);
+        using(Time("phone: crowd")) ApplyCrowd();
+        HandsAfterPhones();
+        ApplySigns();  // Face contacts need the final head turn toward the lens.
         // the plugin's own leashes no longer held this frame: hidden at once (not dropped to lie as modelled for the
         // moment till they're taken away)
         // (and put far under the ground, tiny: hidden alone, a phone put away still showed for a moment - as modelled,
@@ -1720,13 +1724,13 @@ public sealed partial class Plugin {
             foreach(var index in Subtree(body, pose, uppers[side])) {
                 var bone = BoneAt(pose, index, hkaPose.PropagateOrNot.DontPropagate);
                 if(bone == null) continue;
-                var start = StartOf(body, index, *bone);
+                var start = StartLowered(body, actor, index, *bone);
                 *bone = start;
                 starts[index] = start;
             }
         }
         if(done) {
-            foreach(var index in starts.Keys) body.Last.Remove(index);
+            foreach(var index in starts.Keys) if(!Lowered(actor, index)) body.Last.Remove(index);
             return;
         }
         if(!Read(pose, BoneIndex(body, pose, "j_kosi"), out var hips, out _) || !Read(pose, BoneIndex(body, pose, "j_kubi"), out var neck, out _)) return;
@@ -1746,9 +1750,9 @@ public sealed partial class Plugin {
             var bone = BoneAt(pose, index, hkaPose.PropagateOrNot.DontPropagate);
             if(bone == null) continue;
             if(weight < 0.999f && touched.Contains(index)) *bone = Blend(start, *bone, weight);
-            if(touched.Contains(index)) body.Last[index] = new Written { Valid = true, Base = start, Result = *bone };
-            else body.Last.Remove(index);
+            RememberLowered(body, actor, index, start, *bone, touched.Contains(index));
         }
+        NoteLowered(actor, touched);   // (the phone's turn takes them along - not puts them back)
     }
 
     /// <summary>Where the clip hand reaches to put a leash of this type on (world): the throat; the breasts, between the
@@ -1918,13 +1922,13 @@ public sealed partial class Plugin {
             foreach(var index in Subtree(body, pose, uppers[side])) {
                 var bone = BoneAt(pose, index, hkaPose.PropagateOrNot.DontPropagate);
                 if(bone == null) continue;
-                var start = StartOf(body, index, *bone);
+                var start = StartLowered(body, actor, index, *bone);
                 *bone = start;
                 starts[index] = start;
             }
         }
         if(done) {
-            foreach(var index in starts.Keys) body.Last.Remove(index);
+            foreach(var index in starts.Keys) if(!Lowered(actor, index)) body.Last.Remove(index);
             return;
         }
         for(var k = 0; k < sides; k++) {
@@ -1968,9 +1972,9 @@ public sealed partial class Plugin {
             var bone = BoneAt(pose, index, hkaPose.PropagateOrNot.DontPropagate);
             if(bone == null) continue;
             if(weight < 0.999f && touched.Contains(index)) *bone = Blend(start, *bone, weight);
-            if(touched.Contains(index)) body.Last[index] = new Written { Valid = true, Base = start, Result = *bone };
-            else body.Last.Remove(index);
+            RememberLowered(body, actor, index, start, *bone, touched.Contains(index));
         }
+        NoteLowered(actor, touched);   // (the phone's turn takes them along - not puts them back)
     }
 
     /// <summary>A hand closed tight round a leash's strap: the fist round a handle, the fingers curled on in further
@@ -2009,13 +2013,16 @@ public sealed partial class Plugin {
         // (it turns them back into place after us), and the handle went where the hand isn't drawn)
         var fist = FistPoint(actor, side, out var fistAt, out var strap);
         if(!CancelAfterUs(BodyFor(actor), body, pose, upper, hand, out _, fingers: false)) return;
-        if(fist) leashFistPosed[(actor, side)] = (fistAt, strap);
+        if(fist) {
+            var known = LeashHand(actor, side, out var handAt, out var handTurn);
+            leashFistPosed[(actor, side)] = (fistAt, strap, handAt, handTurn, known);
+        }
         foreach(var index in Subtree(body, pose, upper)) touched.Add(index);
         leashCancelled.Add(actor);
     }
 
     private readonly HashSet<nint> leashCancelled = new();
-    private readonly Dictionary<(nint, int), (Vector3 At, Vector3 Strap)> leashFistPosed = new();   // (this frame: fists as posed, before Customize+ was undone)   // (this frame: whose arms had Customize+ undone - measured again next frame)
+    private readonly Dictionary<(nint, int), (Vector3 At, Vector3 Strap, Vector3 HandAt, Quaternion HandTurn, bool Known)> leashFistPosed = new();   // (this frame: fists as posed, before Customize+ was undone)   // (this frame: whose arms had Customize+ undone - measured again next frame)
 
     private readonly Dictionary<nint, float> frontArmWeight = new();   // (walking them in front: how far the arms are forward, eased)
 
@@ -2041,14 +2048,14 @@ public sealed partial class Plugin {
                 foreach(var index in Subtree(body, pose, upper)) {
                     var bone = BoneAt(pose, index, hkaPose.PropagateOrNot.DontPropagate);
                     if(bone == null) continue;
-                    var start = StartOf(body, index, *bone);
+                    var start = StartLowered(body, actor, index, *bone);
                     *bone = start;
                     starts[index] = start;
                 }
             }
         if(done) {
             // (back as animated: nothing of ours left on the arms)
-            foreach(var index in starts.Keys) body.Last.Remove(index);
+            foreach(var index in starts.Keys) if(!Lowered(actor, index)) body.Last.Remove(index);
             arms = false;
             forward = 0;
         }
@@ -2076,9 +2083,9 @@ public sealed partial class Plugin {
         foreach(var (index, start) in starts) {
             var bone = BoneAt(pose, index, hkaPose.PropagateOrNot.DontPropagate);
             if(bone == null) continue;
-            if(touched.Contains(index)) body.Last[index] = new Written { Valid = true, Base = start, Result = *bone };
-            else body.Last.Remove(index);
+            RememberLowered(body, actor, index, start, *bone, touched.Contains(index));
         }
+        NoteLowered(actor, touched);   // (the phone's turn takes them along - not puts them back)
     }
 
     /// <summary>Two-bone reach: the upper arm and forearm turned so the wrist gets to <paramref name="goal"/> (as near as
