@@ -32,9 +32,34 @@ var prefixes = new (string Prefix, string Folder)[]
     ("GrabbySlappy.Ui.", "HeartUi"),
 };
 
+// (resources with a fixed LogicalName rather than a per-file one: exact name -> folder + file name)
+var exactNames = new (string Name, string Folder, string FileName)[]
+{
+    ("GrabbySlappy.RpProps.zip", "RpProps", "RpProps.zip"),
+};
+
 var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+var extracted = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+var unhandled = new List<string>();
 foreach (var name in assembly.GetManifestResourceNames())
 {
+    var handled = false;
+    foreach (var (exact, folder, exactFileName) in exactNames)
+    {
+        if (name != exact) continue;
+        var directory = Path.Combine(outputRoot, folder);
+        Directory.CreateDirectory(directory);
+        using var exactStream = assembly.GetManifestResourceStream(name)!;
+        using var exactOutput = File.Create(Path.Combine(directory, exactFileName));
+        exactStream.CopyTo(exactOutput);
+        counts[folder] = counts.GetValueOrDefault(folder) + 1;
+        if (!extracted.TryGetValue(folder, out var exactNamesSet))
+            extracted[folder] = exactNamesSet = new HashSet<string>(StringComparer.Ordinal);
+        exactNamesSet.Add(exactFileName);
+        handled = true;
+        break;
+    }
+    if (handled) continue;
     foreach (var (prefix, folder) in prefixes)
     {
         if (!name.StartsWith(prefix, StringComparison.Ordinal)) continue;
@@ -47,11 +72,48 @@ foreach (var name in assembly.GetManifestResourceNames())
         using var output = File.Create(Path.Combine(directory, fileName));
         stream.CopyTo(output);
         counts[folder] = counts.GetValueOrDefault(folder) + 1;
+        if (!extracted.TryGetValue(folder, out var names))
+            extracted[folder] = names = new HashSet<string>(StringComparer.Ordinal);
+        names.Add(fileName);
+        handled = true;
         break;
     }
+    if (!handled) unhandled.Add(name);
 }
 
 foreach (var (folder, count) in counts)
     Console.WriteLine($"{folder}: {count} file(s)");
+
+// (verification: embedded resources with no prefix above are new asset kinds this
+// extractor would silently miss - and files left on disk that the DLL no longer
+// contains would be silently embedded again by the .csproj's globs)
+var problems = 0;
+if (unhandled.Count > 0)
+{
+    problems++;
+    Console.Error.WriteLine($"WARNING: {unhandled.Count} embedded resource(s) not extracted - no matching prefix in ExtractResources/Program.cs:");
+    foreach (var name in unhandled.Take(20)) Console.Error.WriteLine($"  {name}");
+    if (unhandled.Count > 20) Console.Error.WriteLine($"  ... and {unhandled.Count - 20} more");
+}
+foreach (var folder in prefixes.Select(p => p.Folder).Concat(exactNames.Select(e => e.Folder)).Distinct())
+{
+    var directory = Path.Combine(outputRoot, folder);
+    if (!Directory.Exists(directory)) continue;
+    extracted.TryGetValue(folder, out var names);
+    foreach (var file in Directory.GetFiles(directory))
+    {
+        var fileName = Path.GetFileName(file);
+        if (names == null || !names.Contains(fileName))
+        {
+            problems++;
+            Console.Error.WriteLine($"WARNING: {folder}/{fileName} is not in the DLL (stale?) - delete it if upstream removed it");
+        }
+    }
+}
+if (problems > 0)
+{
+    Console.Error.WriteLine("asset verification FAILED - resolve the warnings above before publishing");
+    return 2;
+}
 
 return counts.Count == 0 ? 1 : 0;
