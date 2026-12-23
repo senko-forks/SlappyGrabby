@@ -36,7 +36,7 @@ public sealed partial class Plugin {
     private bool RpReady() {
         if(rpRigs != null) return true;
         if(rpLoading != null) return false;
-        var root = Path.Combine(Interface.GetPluginConfigDirectory(), "rpprops");
+        var root = Path.Combine(Plugin.ConfigDirectory, "rpprops");
         rpLoading = Task.Run(() => {
             try {
                 using var packed = typeof(Plugin).Assembly.GetManifestResourceStream("GrabbySlappy.RpProps.zip") ?? throw new FileNotFoundException("the props are missing from the plugin");

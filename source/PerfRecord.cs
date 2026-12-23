@@ -48,7 +48,7 @@ public sealed partial class Plugin {
     private double perfTestUntil;
     internal string perfNote = string.Empty;
     internal bool PerfRecording => perfRecord != null;
-    internal string PerfFolder => Path.Combine(Interface.GetPluginConfigDirectory(), "perf");
+    internal string PerfFolder => Path.Combine(Plugin.ConfigDirectory, "perf");
 
     internal void PerfCommand(string arg) {
         var say = "[Slappy & Grabby] ";

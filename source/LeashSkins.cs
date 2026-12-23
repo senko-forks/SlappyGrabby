@@ -48,7 +48,7 @@ public sealed partial class Plugin {
 
     /// <summary>A look's material files deleted.</summary>
     private void DeleteSkinMaterials(string id) {
-        var folder = Path.Combine(Interface.GetPluginConfigDirectory(), "leash");
+        var folder = Path.Combine(Plugin.ConfigDirectory, "leash");
         var name = SkinFileName(id);
         // (only this one's: "skin_gold_*" would take "skin_gold_5a1020_1" too - a coloured handle's, maybe on a leash now)
         var mineOnly = new System.Text.RegularExpressions.Regex($"^skin_{System.Text.RegularExpressions.Regex.Escape(name)}_\\d+\\.mtrl$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
