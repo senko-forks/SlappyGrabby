@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using System.Numerics;
 using System.Text.Json;
 using Dalamud.Bindings.ImGui;
@@ -85,14 +86,27 @@ public sealed partial class Plugin {
     // strong syllable even on a take with a long quiet tail. The crossing rate
     // gives a small preference to noisier, breathier takes at low intensity.
     private readonly Dictionary<string, float[]> moanLevels = new();
+    private readonly Dictionary<string, Task<(float[] Clip, float[] Levels)?>> moanReads = new();
 
-    private float[] MoanLevels(string family) {
-        if(moanLevels.TryGetValue(family, out var cached)) return cached;
-        if(!soundClips.TryGetValue(family, out var audio) || audio == null) {
-            audio = OggClip(family);
-            if(audio == null) return Array.Empty<float>();
-            soundClips[family] = audio;
+    /// <summary>A voice's file read and its takes compared: in the background, the first time it's wanted (it took long
+    /// enough to be seen as a hitch). False: not yet - or it isn't there.</summary>
+    private bool MoanReady(string family) {
+        if(moanLevels.ContainsKey(family)) return true;
+        if(!moanReads.TryGetValue(family, out var read)) {
+            soundClips.TryGetValue(family, out var known);
+            moanReads[family] = Task.Run<(float[], float[])?>(() => {
+                try { return (known ?? OggClip(family)) is { } audio ? (audio, MoanLevels(family, audio)) : null; }
+                catch(Exception ex) { Log.Warning($"[moan] {family} couldn't be read: {ex.Message}"); return null; }
+            });
+            return false;
         }
+        if(!read.IsCompleted || read.Result is not { } got) return false;
+        soundClips[family] = got.Clip;
+        moanLevels[family] = got.Levels;
+        return true;
+    }
+
+    private static float[] MoanLevels(string family, float[] audio) {
         var cues = MoanCues[family];
         var scores = new float[cues.Length / 2];
         for(var i = 0; i < scores.Length; i++) {
@@ -128,11 +142,11 @@ public sealed partial class Plugin {
             }
             levels[i] = valid <= 1 ? .5f : (float)below / (valid - 1);
         }
-        return moanLevels[family] = levels;
+        return levels;
     }
 
     private int MoanTake(string family, float energy, int previous, double available = double.PositiveInfinity) {
-        var levels = MoanLevels(family);
+        if(!moanLevels.TryGetValue(family, out var levels)) return 0;
         var cues = MoanCues[family];
         var selected = 0;
         var total = 0f;
@@ -165,6 +179,7 @@ public sealed partial class Plugin {
         foreach(var (from, _, _, finger) in handStrokesNow) if(!finger || fingersInNow.Contains(from)) inIt.Add(from);
         foreach(var (_, on) in grabTitsNow) inIt.Add(on);   // (their breasts played with: they moan)
         foreach(var run in toyRuns) if(run.Active) inIt.Add(run.Receiver);   // (their toys buzzing on a remote - RemoteToy.cs)
+        foreach(var (toyOn, toySpot) in ToyboxTaken()) if(toySpot != 2) inIt.Add(toyOn);   // (a Toybox toy in them, a sleeve or the wand on them)
         if(DpsPropWorking() is 0 or 1 && SelfActor() is { } propOn) inIt.Add(propOn.Address);   // (the test prop in you)   // (a stroke this game wasn't told the DPS of: a pair on themselves)
         // (a mouth busy - a shaft in it, or licking: no moans out of it, whatever's done to them meanwhile - in a 69, say;
         // its sucks, gags and licks are its sounds)
@@ -199,7 +214,10 @@ public sealed partial class Plugin {
             var due = v.Due(now, rate, pace, stroke, random);
             activity[actor] = (stroke, v.Energy);
             if(!enabled || volume <= .001f) { v.Pause(); continue; }
+            var family = MoanFamilies[Math.Clamp(voice, 0, MoanFamilies.Length - 1)];
+            var ready = MoanReady(family);   // (read from when they're in it - by their first moan it's there)
             if(!due || v.Stagger(actor, now, moanVoices, moanPaced, random)) continue;
+            if(!ready) { v.BreatheUntil(now + .25); continue; }
             // Leave room for the first beat of a known climax. For a manually
             // triggered one the existing clip finishes and the next wave wins.
             var available = double.PositiveInfinity;
@@ -207,7 +225,6 @@ public sealed partial class Plugin {
                 available = Math.Max(0, seqPartAt + TestSequence[seqPart].Length - now);
             else if(soloPace.ContainsKey(actor) && SoloT(actor) is >= 0 and < SoloBuild and var elapsed)
                 available = SoloBuild - elapsed;
-            var family = MoanFamilies[Math.Clamp(voice, 0, MoanFamilies.Length - 1)];
             var take = MoanTake(family, v.TakeEnergy, v.Last, available);
             if(take == 0) { v.BreatheUntil(now + Math.Clamp(available, .05, 1.5)); continue; }
             var name = $"{family}_{take}";
@@ -270,8 +287,9 @@ public sealed partial class Plugin {
         if(ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) PluginTip.Text("50% is the default. Higher values shorten pauses. Movement and climax timing shape each reaction.");
         changed |= ResetIcon("MoanRate");
         ImGui.SameLine();
+        var family = MoanFamilies[MyMoanVoice()];
+        MoanReady(family);   // (read as soon as it's shown: there by the first click)
         if(ImGui.Button("Hear one##moantry") && SelfActor() is { } me) {
-            var family = MoanFamilies[MyMoanVoice()];
             var takes = MoanTakes(family);
             if(takes > 0) PlaySound($"{family}_{random.Next(1, takes + 1)}", HeadWorld(me.Address), Math.Clamp(config.MoanVolume, 0f, 2f), fx: config.RoomEcho, voice: true, far: HeardWithin(mainConfig.MoanFar, 13f));
         }

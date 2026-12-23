@@ -22,7 +22,13 @@ public sealed partial class Plugin {
     private void ReceiveHug(RemotePlayer remote, System.Text.Json.JsonElement d) {
         // (an older version sends it as "hg" - a string there, the gapes are an array)
         var onMe = (d.TryGetProperty("hgi", out var hg) || d.TryGetProperty("hg", out hg)) && hg.ValueKind == System.Text.Json.JsonValueKind.String && hg.GetString() == MyIdent();
-        if(onMe && !remote.HuggingMe) Count(ref config.StatHugsTaken);
+        // (only from right by you - and not over and over. Their first state: not found here yet - on already, not a new one)
+        var now = DateTime.UtcNow;
+        if(onMe && !remote.HuggingMe && (now - remote.HugCountedAt).TotalSeconds > 5 && remote.Owner != 0 && ObjectAlive(remote.Owner) && SelfActor() is { } me &&
+           Root(me.Address, out var meAt, out _, out _) && Root(remote.Owner, out var theyAt, out _, out _) && Vector3.Distance(meAt, theyAt) < 3) {
+            remote.HugCountedAt = now;
+            Count(ref config.StatHugsTaken);
+        }
         remote.HuggingMe = onMe;
     }
 
@@ -105,7 +111,7 @@ public sealed partial class Plugin {
         var torso = 0;
         foreach(var v in cloud.Vertices) if(v.Kind is ZoneKind.Body or ZoneKind.Belly) torso++;
         for(var pass = 0; pass < 3 && (picked[0] < 0 || picked[1] < 0); pass++) {
-            bool Fits(SkinVertex v) => pass < 2 ? v.Kind is ZoneKind.Body or ZoneKind.Belly : v.Kind is ZoneKind.Body or ZoneKind.Belly or ZoneKind.Skin;
+            bool Fits(SkinVertex v) => pass < 2 ? v.Kind is ZoneKind.Body or ZoneKind.Belly : v.Kind is ZoneKind.Body or ZoneKind.Belly or ZoneKind.Skin && !v.ArmEnd;
             var facingMost = pass == 0 ? 0.3f : -0.2f;
             for(var band = 0.04f; band <= 0.2f && (picked[0] < 0 || picked[1] < 0); band += 0.04f) {
                 var widest = 0f;

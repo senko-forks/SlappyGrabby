@@ -47,7 +47,7 @@ public sealed partial class Plugin {
     }
 
     /// <summary>Your own hand on you now - fingering or stroking: your climax is built up to.</summary>
-    internal bool OnYourself() => FingeringYourself() || StrokingYourself() || GrabbedTitsNow(SelfActor()?.Address ?? 0);
+    internal bool OnYourself() => FingeringYourself() || StrokingYourself() || GrabbedTitsNow(SelfActor()?.Address ?? 0) || ToyOnMe();
 
     internal bool SoloSeqStart() {
         if(SelfLalafell || SelfActor() == null || SoloSeqOn || ClimaxOn || ReceiverClimaxOn || SequenceOn || Client.IsGPosing) return false;
@@ -115,8 +115,11 @@ public sealed partial class Plugin {
                     soloMineCame = true;
                     // (fingered - or no shaft: your body comes; a shaft stroked or with your fingers in you: it shoots)
                     // (your breasts played with, nothing else: your body comes - and the milk, if it's on)
-                    var shaftWorked = StrokingYourself() || FingeringYourself();
-                    if(FingeringYourself() || !MeHasPenis || !shaftWorked) ReceiverClimaxStart();
+                    // (a toy on you: in you, on your pussy or breasts - your body comes; with a shaft, it shoots too - on the
+                    // shaft or the balls only: just that)
+                    var toy = ToyOnMe(out var toyOnShaft, out var toyElsewhere);
+                    var shaftWorked = StrokingYourself() || FingeringYourself() || toyOnShaft || (toy && MeHasPenis);
+                    if(FingeringYourself() || !MeHasPenis || !shaftWorked || toyElsewhere) ReceiverClimaxStart();
                     if(MeHasPenis && shaftWorked) ClimaxStart();
                     CountClimax();
                 }
@@ -158,7 +161,7 @@ public sealed partial class Plugin {
 
     private void ReceiveSoloSeq(RemotePlayer remote, System.Text.Json.JsonElement d) {
         if(d.TryGetProperty("ssq", out var s) && s.ValueKind == System.Text.Json.JsonValueKind.Array && s.GetArrayLength() == 2 &&
-           s[0].TryGetInt32(out var count) && s[1].TryGetDouble(out var elapsed) && double.IsFinite(elapsed)) {
+           s[0].NumInt32(out var count) && s[1].NumDouble(out var elapsed) && double.IsFinite(elapsed)) {
             // (a new one - or theirs already going as they came into view: from as far in as it is)
             if(count != remote.SoloSeqSeen && remote.Owner != 0) {
                 remote.SoloSeqSeen = count;

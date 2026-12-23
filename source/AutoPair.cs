@@ -57,6 +57,8 @@ public sealed partial class Plugin {
     }
 
     private void OnFrameworkUpdate(Dalamud.Plugin.Services.IFramework framework) {
+        if(!CodeReady) return;   // (loading - Warm.cs)
+        using var allUpdate = Time("all: update");
         StandInKindsBack();   // (first: before the game's own update - LeashActor.cs)
         EnsurePhoneMouse();   // (the selfie's right mouse button kept from the game: put on from the window's own thread)
         FightKeysTick();      // (a fight's keys: read, and kept from the game, before it reads them)
@@ -174,9 +176,9 @@ public sealed partial class Plugin {
             if(SenderAccess(uid) != PairAccess.Auto) continue;
             autoReplaying = true;
             try {
-                if(held.Here.Length > 0 && !(syncPeers.TryGetValue(uid, out var p) && p.Online)) HandleSync(held.Here);
+                if(held.Here.Length > 0 && !(syncPeers.TryGetValue(uid, out var p) && p.Online)) TakeSync(held.Here);
                 if(!(syncPeers.TryGetValue(uid, out var peer) && peer.Online && TryGetAuthorizedOwner(uid, out _))) continue;
-                if(held.State.Length > 0) HandleSync(held.State);
+                if(held.State.Length > 0) TakeSync(held.State);
                 autoWaiting.Remove(uid);
             } finally { autoReplaying = false; }
         }
@@ -221,12 +223,13 @@ public sealed partial class Plugin {
         var pref = AutoPrefFor(ident);
         if(pref == null) { config.AutoPairPrefs.Add(pref = new AutoPairPref { Ident = ident, HandsOk = config.DefHandsOk, LeashOk = config.DefLeashOk, CarryOk = config.DefCarryOk, KissOk = config.DefKissOk, UndressOk = config.DefUndressOk, DpsOk = config.DefDpsOk, TouchOk = config.DefTouchOk }); if(config.AutoPairPrefs.Count > 500) config.AutoPairPrefs.RemoveAt(0); }
         if(name.Length > 0) pref.Name = name;
+        if(CodeOf(ident) is { Length: > 0 } code && pref.Uid != code) { OnlyRefusals(pref); pref.Uid = code; }   // (given to another code: not this one's)
         return pref;
     }
 
     /// <summary>An auto pair's own choices (their character's), if they're one - null otherwise.</summary>
     private AutoPairPref? AutoPrefForUid(string uid) =>
-        AutoOnly(uid) && syncPeers.TryGetValue(uid, out var peer) ? AutoPrefFor(peer.Ident) : null;
+        AutoOnly(uid) && syncPeers.TryGetValue(uid, out var peer) && AutoPrefFor(peer.Ident) is { } pref ? AutoPrefAs(pref, uid) : null;
 
     /// <summary>(The consent prompt's Accept Always, for an auto pair:) their choices, made if need be.</summary>
     private AutoPairPref? AutoPrefMakeForUid(string uid, string name) =>

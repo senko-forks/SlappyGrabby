@@ -26,6 +26,7 @@ public sealed partial class Plugin {
     private string undressTo = string.Empty;  // whose (their character's hash)
     private int undressSlot;
     private string? dressedState;             // what you wore before the first piece came off (Glamourer's own text of it)
+    private ulong dressedFor;                 // (...and on which character)
 
     private readonly HashSet<string> undressOnce = new();
     private readonly Dictionary<string, DateTime> undressDenied = new();
@@ -92,9 +93,12 @@ public sealed partial class Plugin {
         var spot = Vector3.Transform(hold.SurfaceWorld - at, Quaternion.Inverse(turn)) / size;
         if(!float.IsFinite(spot.X) || !float.IsFinite(spot.Y) || !float.IsFinite(spot.Z)) return false;
         if(!ModelPoint(hold.Actor, body, "j_kubi", out var neck) || !ModelPoint(hold.Actor, body, "j_kosi", out var pelvis)) return false;
-        // a hand / wrist: gloves
-        foreach(var bone in new[] { "j_te_l", "j_te_r" })
-            if(ModelPoint(hold.Actor, body, bone, out var wrist) && Vector3.Distance(wrist, spot) < 0.13f) { slot = 5; return true; }
+        // a hand / wrist: gloves (on yourself: not by your own hand that's resting there - its wrist is always right by
+        // where it rests, so your face came out as gloves)
+        for(var side = 0; side < 2; side++) {
+            if(hold.OwnBody && hands[side] is { OwnBody: true } own && own.Actor == hold.Actor) continue;
+            if(ModelPoint(hold.Actor, body, $"j_te_{SideName[side]}", out var wrist) && Vector3.Distance(wrist, spot) < 0.13f) { slot = 5; return true; }
+        }
         if(spot.Y > neck.Y + 0.03f) { slot = 3; return true; }
         var shin = ModelPoint(hold.Actor, body, "j_asi_c_l", out var calf) ? calf.Y : pelvis.Y * 0.3f;
         if(spot.Y < shin) { slot = 8; return true; }
@@ -107,10 +111,20 @@ public sealed partial class Plugin {
 
     private readonly HashSet<int> underwearOn = new();   // (areas last taken off to the underwear layer - when what's worn can't be read)
 
+    /// <summary>On another character than the one undressed: what that one wore isn't this one's to put on.</summary>
+    private void ForgetOthersClothes() {
+        var now = LocalCharacterId();
+        if(dressedFor == now) return;
+        dressedFor = now;
+        dressedState = null;
+        underwearOn.Clear();
+    }
+
     /// <summary>That piece off your own character (what you wore remembered first, for /slappy redress). The underwear
     /// layer on: to it first - and only once what's worn there is that layer's, on to the naked layer.</summary>
     private void TakeOff(int slot, string by) {
         if(!UndressSlotKnown(slot) || Objects.LocalPlayer is not { } self) return;
+        ForgetOthersClothes();
         try {
             var index = (int)self.ObjectIndex;
             if(dressedState == null) {
@@ -212,6 +226,7 @@ public sealed partial class Plugin {
     /// <summary>/slappy redress: what you wore before the first piece came off, back on.</summary>
     private void RedressCommand() {
         if(Objects.LocalPlayer is not { } self) return;
+        ForgetOthersClothes();
         var partsBack = PutPartsBack();   // (partial undressing: our mod options back)
         if(dressedState == null) { Say(partsBack ? "[Slappy & Grabby] dressed again." : "[Slappy & Grabby] nothing was taken off - nothing to put back."); return; }
         try {
@@ -243,6 +258,7 @@ public sealed partial class Plugin {
         var isNew = remote.UndressCount >= 0 && count > remote.UndressCount;
         remote.UndressCount = count;   // (the first heard: only remembered - what was asked before you met isn't asked now)
         if(!isNew || !(UndressSlotKnown(slot) || slot == UndressRedress) || to.Length == 0 || to != MyIdent()) return;
+        ForgetOthersClothes();
         if(slot == UndressRedress && dressedState == null && partialSwitches.Count == 0) return;   // (nothing was taken off)
         if(!config.Enabled || SelfLalafell || InPvPMatch) return;
         if((DateTime.UtcNow - remote.UndressAskedAt).TotalSeconds < 1) return;   // (not a stream of them)

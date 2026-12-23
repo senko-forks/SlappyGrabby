@@ -88,6 +88,21 @@ public sealed partial class Plugin {
     private DateTime leashSkinsFullSaidAt;
     private const int LeashSkinsMost = 40;   // (looks with a collection of their own at once - more: one not in use let go of first)
 
+    // (new looks, by who holds them: a handful at once, then about one a second - someone going through colours had one
+    // made for each, a collection, a file and a stand-in every time)
+    private const float LooksAtOnce = 8;
+    private readonly Dictionary<nint, (float Left, DateTime At)> looksLeft = new();
+
+    /// <summary>How many new looks this holder can have made now (one that's made already: always).</summary>
+    private float LooksLeft(nint holder, string skin) {
+        if(skin == LeashSkinClassic || leashSkinCollections.ContainsKey(skin) || !looksLeft.TryGetValue(holder, out var l)) return LooksAtOnce;
+        return MathF.Min(l.Left + (float)(DateTime.UtcNow - l.At).TotalSeconds, LooksAtOnce);
+    }
+
+    private void TakeLook(nint holder, string skin) {
+        if(skin != LeashSkinClassic && !leashSkinCollections.ContainsKey(skin)) looksLeft[holder] = (LooksLeft(holder, skin) - 1, DateTime.UtcNow);
+    }
+
     // A leash's look is a key: its type (left out: the chain), its skin, its handle's colour (left out: the skin's own) -
     // "gold", "gold|5a1020", "leather/gold|5a1020" (sRGB hex)
 
@@ -140,6 +155,7 @@ public sealed partial class Plugin {
 
     /// <summary>The files a look's collection gets: the leash's, with its type's model and its skin's material.</summary>
     private Dictionary<string, string> PathsFor(string key) {
+        if(RpPaths(key) is { } props) return props;   // (an RP prop: RpProps.cs)
         var paths = new Dictionary<string, string>(leashPaths);
         if(SkinPart(key) != LeashSkinClassic) paths[LeashMaterialPath] = WriteSkinMaterial(key);
         var type = TypePart(key);
@@ -152,6 +168,8 @@ public sealed partial class Plugin {
                 using var output = File.Create(file);
                 stream.CopyTo(output);
             }
+            // (a see-through toy: the model's vertex colours' alpha is how solid it's drawn, as the cum's - a copy with it set)
+            if(Array.IndexOf(ToyTypes, type) >= 0 && ToySolidOf(SkinPart(key)) is { } toySolid) file = ToyModelSolid(file, type, toySolid);
             paths[LeashModelPath] = file;
             if(type == DroolType) {
                 foreach(var map in DroolMaps) {
@@ -162,6 +180,7 @@ public sealed partial class Plugin {
                     paths[DroolTexturePath + map] = texture;
                 }
             } else if(CumType(type)) { paths[DripNormalPath] = WriteDripNormal(); paths[CumIdPath] = WriteCumId(); }
+            else if(Array.IndexOf(ToyTypes, type) >= 0 && ToySolidOf(SkinPart(key)) is { } solid) paths[ToyNormalPath(solid)] = WriteDripNormal(solid);   // (a see-through toy)
             // (the cum model - blobs and strands in one: on the cum skeleton, the leash's own with many more bones,
             // j_leash_00..247; only its look's collection gets it, the leash keeps its 16)
             if(CumBigType(type)) paths[LeashSkeletonPath] = WriteCumSkeleton();
@@ -170,6 +189,20 @@ public sealed partial class Plugin {
     }
 
     private readonly HashSet<string> leashTypeWritten = new();
+
+    /// <summary>A toy's model with every vertex's colour alpha set (the toys' models: ToyModels/build_toys.py's layout - the
+    /// vertex count at 648, the second stream after the first, 28 bytes each, its colour at 16..19).</summary>
+    private string ToyModelSolid(string from, string type, byte solid) {
+        var file = Path.Combine(Path.GetDirectoryName(from)!, $"m8146b0001_{type}_a{solid:x2}.mdl");
+        if(File.Exists(file) && File.GetLastWriteTimeUtc(file) >= File.GetLastWriteTimeUtc(from)) return file;
+        var bytes = File.ReadAllBytes(from);
+        const int VertexAt = 1456;
+        int count = BitConverter.ToUInt16(bytes, 648), second = VertexAt + 28 * count;
+        if(second + 28 * count > bytes.Length) return from;
+        for(var j = 0; j < count; j++) bytes[second + 28 * j + 19] = solid;
+        File.WriteAllBytes(file, bytes);
+        return file;
+    }
     private const string LeashSkeletonPath = "chara/monster/m8146/skeleton/base/b0001/skl_m8146b0001.sklb";
     private bool cumSkeletonWritten;
 
@@ -226,6 +259,25 @@ public sealed partial class Plugin {
         }
     }
     private DateTime leashLastFirstDraw;
+
+    // (Penumbra started again - updated, reloaded: the collections made in it are gone. All of them made again, the
+    // stand-ins with them - else every one was given a collection that isn't there, till this plugin was loaded again)
+    private Dalamud.Plugin.Ipc.ICallGateSubscriber<object?>? penumbraStart;
+    private volatile bool penumbraStarted;
+    private void OnPenumbraStart() => penumbraStarted = true;
+
+    private void PenumbraStartListen() {
+        try {
+            penumbraStart = Interface.GetIpcSubscriber<object?>("Penumbra.Initialized");
+            penumbraStart.Subscribe(OnPenumbraStart);
+        } catch(Exception ex) { penumbraStart = null; Log.Warning($"[leash] Penumbra starting can't be listened to: {ex.Message}"); }
+    }
+
+    private void PenumbraStartUnlisten() {
+        try { penumbraStart?.Unsubscribe(OnPenumbraStart); } catch(Exception) { }
+        penumbraStart = null;
+    }
+
     private uint leashModelChara;
     private uint crashTestModelChara;
 
@@ -316,7 +368,7 @@ public sealed partial class Plugin {
             }
             // (a blob or strand stand-in drawn with the leash's 16-bone skeleton - its files mixed up with another's: its
             // pieces past the 16th would sit where the model was built, in a heap. Hidden till it has them all)
-            if(!leashModAll && !config.LeashVanillaTest && CumBigType(TypePart(a.Skin))) {
+            if(!leashModAll && !config.LeashVanillaTest && (CumBigType(TypePart(a.Skin)) || RpBigType(TypePart(a.Skin)))) {
                 unsafe {
                     var pose = MinionPose(a.Address, out _);
                     if(pose == null || LeashBoneN(pose, CumBones - 1) < 0) return false;
@@ -329,7 +381,7 @@ public sealed partial class Plugin {
 
     /// <summary>A stand-in that's a prop of yours, not a leash on someone (the phone, the test toy, the drips): its "leashed" half
     /// a number of its own, not a character.</summary>
-    private static bool PropStandInSlot(nint leashed) => leashed == PhoneSlot || leashed == StickSlot || RemoteToySlot(leashed) || leashed == DpsPropSlot || leashed == DripSlot || leashed == PullRopeSlot || leashed == SquirtSlot || leashed == MilkSlot || leashed == DroolSlot || OtherLiveSlot(leashed) || Array.IndexOf(CumShotSlots, leashed) >= 0 || Array.IndexOf(CumStrandSlots, leashed) >= 0 || KeptSlot(leashed);
+    private static bool PropStandInSlot(nint leashed) => RpSlot(leashed) || leashed == PhoneSlot || leashed == StickSlot || RemoteToySlot(leashed) || ToyHandSlot(leashed) || leashed == DpsPropSlot || leashed == DripSlot || leashed == PullRopeSlot || leashed == SquirtSlot || leashed == MilkSlot || leashed == DroolSlot || OtherLiveSlot(leashed) || Array.IndexOf(CumShotSlots, leashed) >= 0 || Array.IndexOf(CumStrandSlots, leashed) >= 0 || KeptSlot(leashed);
 
     /// <summary>Every frame (UI): leashes made for those who need one, and taken away when they don't any more.</summary>
     private unsafe void UpdateLeashActors() {
@@ -340,12 +392,26 @@ public sealed partial class Plugin {
         var territory = Client.TerritoryType;
         var com = ClientObjectManager.Instance();
         if(com == null) return;
+        if(penumbraStarted) {
+            penumbraStarted = false;
+            Log.Warning("[leash] Penumbra started again - every stand-in made again");
+            RemoveAllLeashActors();
+            LeashOwnFailed = false;
+            leashSkinsFailed.Clear();
+        }
         LeashModAllExpire();
+        // (yours before anyone's: what room there is, for what you hold)
+        if(SelfActor()?.Address is { } self) wanted.Sort((a, b) => (a.Holder == self ? 0 : 1).CompareTo(b.Holder == self ? 0 : 1));
         foreach(var key in wanted) {
             var skin = skins[key];
             var isPhone = PropStandInSlot(key.Leashed);
             if(isPhone && (LeashSkinFailed(skin) || leashModAll)) continue;   // (a phone's its own look, or none)
             if(LeashSkinFailed(skin)) skin = LeashSkinClassic;
+            // (too many new looks from one holder: what they have stays as it is for now)
+            if(!leashModAll && LooksLeft(key.Holder, skin) < 1) {
+                if(leashActors.TryGetValue(key, out var kept)) kept.WantedAt = now;
+                continue;
+            }
             leashSkinWantedAt[skin] = now;
             // (its skin changed: a new one in the new skin - this one's taken away. One in the plain skin because the look
             // asked for couldn't be made stays: it used to be taken away and made again in the plain skin every frame - never
@@ -368,7 +434,8 @@ public sealed partial class Plugin {
             }
             if(!ObjectAlive(key.Holder) || BetweenAreas || LeashOwnFailed || !PrepareLeashFiles()) continue;
             var asked = skin;
-            if(!leashModAll && !PrepareLeashSkin(skin)) { if(isPhone) continue; skin = LeashSkinClassic; }
+            if(!leashModAll) TakeLook(key.Holder, skin);
+            if(!leashModAll && !PrepareLeashSkin(skin)) { if(RpSlot(key.Leashed) && !LeashSkinFailed(skin)) RpNoRoom(key.Holder); if(isPhone) continue; skin = LeashSkinClassic; }
             MakeLeashActor(key, now, territory, skin, asked);
         }
         foreach(var (key, a) in leashActors.ToList()) {
@@ -377,7 +444,7 @@ public sealed partial class Plugin {
             var gone = (now - a.WantedAt).TotalSeconds > 0.3 || a.Territory != territory || !ObjectAlive(holder) ||
                 (key.Leashed != 0 && !PropStandInSlot(key.Leashed) && !ObjectAlive(key.Leashed));
             var now2 = (nint)com->GetObjectByIndex(a.Index);
-            if(now2 == 0) { lock(leashActorsLock) leashActors.Remove(key); continue; }
+            if(now2 == 0) { lock(leashActorsLock) leashActors.Remove(key); ForgetCloneIndex(a.Index); continue; }
             a.Address = now2;
             if(gone) { RemoveLeashActor(key, a); continue; }
             var obj = (GameObjectStruct*)a.Address;
@@ -390,7 +457,8 @@ public sealed partial class Plugin {
                     // (none given its files while another is still loading its own - see where it's drawn)
                     if((now - leashLastFirstDraw).TotalSeconds < 0.25) continue;
                     var collection = leashSkinCollections.TryGetValue(a.Skin, out var skinned) ? skinned : leashCollection;
-                    var result = PenumbraFunc<Guid, int, bool, int>("Penumbra.AssignTemporaryCollection.V5", collection, obj->ObjectIndex, true);
+                    var result = -1;   // (Penumbra not there: a try that failed, like any other)
+                    try { result = PenumbraFunc<Guid, int, bool, int>("Penumbra.AssignTemporaryCollection.V5", collection, obj->ObjectIndex, true); } catch(Exception) { }
                     Log.Warning($"[leash] object {obj->ObjectIndex}: Penumbra collection assigned ({result})");
                     // (not taken: asked again the next frames - a stand-in only just made isn't always one Penumbra can
                     // place yet - and only after that every Leviathan gets the files, for a while)
@@ -499,6 +567,7 @@ public sealed partial class Plugin {
         if(Objects.LocalPlayer is not { } you) return;   // (set up from you, below - logging out: no leash made)
         var com = ClientObjectManager.Instance();
         var index = MakeCharacter(com);
+        if(index == 0xFFFFFFFF && RpSlot(key.Leashed)) { RpNoRoom(holder); return; }
         if(index == 0xFFFFFFFF) { Log.Warning("[leash] no free object slot for a leash"); return; }
         cloneIndices.Add((ushort)index);
         var made = com->GetObjectByIndex((ushort)index);
@@ -639,6 +708,7 @@ public sealed partial class Plugin {
             }
         if(oldest == null) return false;
         DropLeashCollection(leashSkinCollections[oldest]);
+        DeleteSkinMaterials(oldest);
         leashSkinCollections.Remove(oldest);
         leashSkinWantedAt.Remove(oldest);
         Log.Warning($"[leash] skin {oldest}: not in use - let go of, to make room");
@@ -761,6 +831,9 @@ public sealed partial class Plugin {
             }
             var folder = Path.Combine(Plugin.ConfigDirectory, "leash");
             Directory.CreateDirectory(folder);
+            // (materials of looks from days before: nothing uses them - a day old, as another game running may have made one)
+            foreach(var old in Directory.GetFiles(folder, "skin_*.mtrl"))
+                try { if(File.GetLastWriteTimeUtc(old) < DateTime.UtcNow.AddDays(-1) && !leashSkinFiles.Contains(old)) File.Delete(old); } catch(Exception) { }
             var paths = new Dictionary<string, string>();
             foreach(var (resource, gamePath) in LeashFileList) {
                 using var stream = typeof(Plugin).Assembly.GetManifestResourceStream($"GrabbySlappy.Leash.{resource}");

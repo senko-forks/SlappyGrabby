@@ -85,6 +85,7 @@ public sealed partial class Plugin {
 
     private sealed class JiggleRun {
         public double Seen;
+        public bool SlapOnly;              // (only here for a slapped thigh: nothing else of it moves)
         public bool Taken;                 // (being entered, the last we knew: the bigger twists, the belly by depth)
         public float Depth = -1f;          // (how deep the shaft is in, 0 to 1, this frame - -1: not being entered)
         public float Swell, Pulse, PulseSpeed;
@@ -211,7 +212,7 @@ public sealed partial class Plugin {
             if(jiggleThrusts.Count > 32) jiggleThrusts.Clear();
             jiggleThrusts[(from, on)] = t = new JiggleThrust();
         }
-        if(from != dpsPropActor || from == 0) JiggleRunOf(from, now).Taken = false;
+        if(!ToyStandInActor(from)) JiggleRunOf(from, now).Taken = false;
         var taken = JiggleRunOf(on, now);
         taken.Taken = true;
         // (how deep: as much of the shaft as is past the opening, against how far in the way in goes - all of it in from
@@ -236,7 +237,7 @@ public sealed partial class Plugin {
                 t.LastImpact = now;
                 var way = thrust.LengthSquared() > 1e-8f ? Vector3.Normalize(thrust) : Vector3.UnitZ;
                 // (the test prop giving: only the one taken reacts - and it's not counted)
-                var prop = from == dpsPropActor && from != 0;
+                var prop = ToyStandInActor(from);
                 JiggleImpact(on, true, way, t.Fastest);
                 if(!prop) JiggleImpact(from, false, way, t.Fastest);
                 ReactImpact(on, taken, true, way, t.Fastest);
@@ -266,7 +267,51 @@ public sealed partial class Plugin {
             jiggleRuns[actor] = run = new JiggleRun();
         }
         run.Seen = now;
+        run.SlapOnly = false;
         return run;
+    }
+
+    private const float JiggleSlapSpin = 13f;          // (degrees, about: well under a thrust's)
+
+    private JiggleRun JiggleSlapped(nint actor) {
+        var now = clock.Elapsed.TotalSeconds;
+        if(!jiggleRuns.TryGetValue(actor, out var run)) {
+            if(jiggleRuns.Count > 32) jiggleRuns.Clear();
+            jiggleRuns[actor] = run = new JiggleRun { SlapOnly = true };
+        }
+        if(run.SlapOnly) run.Seen = now;
+        return run;
+    }
+
+    private const float HeadSlapDegrees = 8f;          // (about how far it goes: a knock, no more)
+
+    /// <summary>A slap on the head: knocked the way it's pushed there - turned by a hand on the cheek, tipped by one from above - and
+    /// back. <paramref name="arm"/>: the spot off the neck; both in the body's own space.</summary>
+    private void HeadSlap(nint actor, Vector3 arm, Vector3 push) {
+        var axis = Vector3.Cross(arm, push);
+        // (right along the neck: nothing turns - a nod, then)
+        if(axis.Length() < .02f) axis += Vector3.UnitX * .04f;
+        axis = Vector3.Normalize(axis);
+        var speed = HeadSlapDegrees * MathF.PI / 180 * MathF.Sqrt(ReactStiff * .55f) * 1.9f * (1f + .2f * (random.NextSingle() * 2 - 1));
+        // (knocked again before it's back: never further and further)
+        var run = JiggleSlapped(actor);
+        var room = Math.Clamp(1 - run.Upper.Head.Length() / (HeadSlapDegrees * 1.6f * MathF.PI / 180), .25f, 1);
+        run.Upper.Kick(axis * speed * .06f, axis * speed * room);
+    }
+
+    /// <summary>A slap on a thigh: that one twists round itself and settles, as it does on an impact - only less.
+    /// <paramref name="way"/>: which way round (1, -1). <paramref name="share"/>: of a slap right on it.</summary>
+    private void JiggleSlap(nint actor, int side, float way, float share = 1) {
+        var run = JiggleSlapped(actor);
+        for(var k = 0; k < JiggleSpecs.Length; k++) {
+            var spec = JiggleSpecs[k];
+            if(spec.Kind != JiggleKind.Thigh || spec.Side < 0 != (side == 0)) continue;
+            var part = run.Parts[k];
+            var spin = way * share * JiggleSlapSpin * MathF.PI / 180 * 2 * MathF.PI * spec.SpinHz * JiggleStyleOf(actor, spec.Setting).Hz * (1f + .2f * (random.NextSingle() * 2 - 1));
+            // (one that hasn't moved yet takes a frame to begin)
+            var from = part.On ? part.Head : part.Head + 1;
+            for(var j = 0; j < (part.On ? 4 : 3); j++) part.SpinPush[(from + j) % 4] += spin * (part.On ? JiggleSpread[j] : 1 / 3f);
+        }
     }
 
     /// <summary>One impact on a body: every part shoved - the one entered pushed on along the way in (its flesh trails
@@ -302,6 +347,7 @@ public sealed partial class Plugin {
     /// <summary>The bone update (after the shaft's bent): every body in a DPS just now - and for a moment after, to settle.</summary>
     private unsafe void ApplyJiggle() {
         JiggleFoundLog();
+        while(slapsFelt.TryDequeue(out var felt)) felt();
         if(jiggleRuns.Count == 0) return;
         var now = clock.Elapsed.TotalSeconds;
         var dt = Math.Clamp(lastDt, 0.001f, 0.05f);
@@ -313,14 +359,21 @@ public sealed partial class Plugin {
             run.Depth = -1f;
         }
         if(gone != null) foreach(var who in gone) jiggleRuns.Remove(who);
-        if(jiggleThrusts.Count > 0 && dpsNow.Length == 0 && dpsPropActor == 0) jiggleThrusts.Clear();   // (the test prop's too: its strokes are told apart by them)
+        if(jiggleThrusts.Count > 0 && dpsNow.Length == 0 && dpsPropActor == 0 && toyboxStandIns.Length == 0) jiggleThrusts.Clear();   // (the test prop's too: its strokes are told apart by them)
         if(jiggleWritten.Count > 512) jiggleWritten.Clear();
     }
 
     private unsafe void JiggleOne(nint actor, JiggleRun run, float dt) {
         if(!Root(actor, out var rootAt, out var rootTurn, out var rootScale)) return;
-        if((CameraPosition(out var camera) && Vector3.Distance(camera, rootAt) >= CarryLooseWithin) || OffScreen(actor)) { foreach(var p in run.Parts) p.On = false; return; }
-        ReactOne(actor, run, dt);
+        if((CameraPosition(out var camera) && Vector3.Distance(camera, rootAt) >= CarryLooseWithin) || OffScreen(actor)) {
+            // (the knocks it takes meanwhile dropped - they piled up, and all of them hit at once when it was seen again)
+            foreach(var p in run.Parts) { p.On = false; Array.Clear(p.Push); Array.Clear(p.SpinPush); }
+            Array.Clear(run.PulsePush);
+            run.Pulse = run.PulseSpeed = 0f;
+            run.Upper.Reset(); run.Hips.Reset();
+            return;
+        }
+        if(!run.SlapOnly || run.Upper.Active) ReactOne(actor, run, dt);
         var settings = JiggleSettingsOf(actor);
         var size = MathF.Max(rootScale.Y, 0.01f);
         var undo = Quaternion.Inverse(rootTurn);
@@ -335,7 +388,7 @@ public sealed partial class Plugin {
             part.Push[part.Head] = Vector3.Zero;
             part.SpinPush[part.Head] = 0f;
             part.Head = (part.Head + 1) % 4;
-            if(strength <= 0.001f) { part.On = false; continue; }
+            if(strength <= 0.001f || run.SlapOnly && spec.Kind != JiggleKind.Thigh) { part.On = false; continue; }
             if(!CachedAnyBone(actor, spec.Bone, out var pose, out var index) || pose == null || pose->ModelInSync == 0) continue;
             var bone = BoneAt(pose, index, hkaPose.PropagateOrNot.DontPropagate);
             if(bone == null) continue;
@@ -453,13 +506,19 @@ public sealed partial class Plugin {
         run.PulseHead = (run.PulseHead + 1) % 4;
         // (deep: swells quickly going in, held while in, goes down more slowly coming out - never below normal)
         var depth = run.Depth >= 0f ? run.Depth : 0f;
-        var rate = depth > run.Swell ? 10f : 4f;
+        var byBone = WornParts(actor).BulgeBone;   // (BellyBone.cs)
+        var rate = depth > run.Swell ? byBone ? BulgeSwells : 10f : byBone ? BulgeSinks : 4f;
         run.Swell += (depth - run.Swell) * (1 - MathF.Exp(-dt * rate));
         run.PulseSpeed += pulse;
         var bellyStyle = JiggleStyleOf(actor, JiggleBelly);
         var w = 2 * MathF.PI * JiggleBellyHz * bellyStyle.Hz;
-        run.PulseSpeed += (-w * w * run.Pulse - 2 * Math.Clamp(JiggleBellyDamp * bellyStyle.Damp, 0.05f, 0.95f) * w * run.PulseSpeed) * dt;
-        run.Pulse += run.PulseSpeed * dt;
+        // (in short steps: a stiff one gone through a slow frame in one step swung further each time instead of settling)
+        var steps = Math.Max(1, (int)MathF.Ceiling(dt * 120f));
+        var stepDt = dt / steps;
+        for(var n = 0; n < steps; n++) {
+            run.PulseSpeed += (-w * w * run.Pulse - 2 * Math.Clamp(JiggleBellyDamp * bellyStyle.Damp, 0.05f, 0.95f) * w * run.PulseSpeed) * stepDt;
+            run.Pulse += run.PulseSpeed * stepDt;
+        }
         if(!float.IsFinite(run.Pulse + run.PulseSpeed + run.Swell)) { run.Pulse = run.PulseSpeed = run.Swell = 0f; }
         // (only the one being entered: nothing's inside the giver to swell them)
         var amount = 0f;
@@ -475,6 +534,7 @@ public sealed partial class Plugin {
         var pose = Pose(actor, out _);
         if(pose == null || pose->ModelInSync == 0 || pose->Skeleton == null) return;
         var body = HandBody(actor);
+        if(byBone && BellyByBone(actor, body, pose, amount)) return;
         int spine = BoneIndex(body, pose, "j_sebo_a"), next = BoneIndex(body, pose, "j_sebo_b");
         if(spine < 0 || next < 0) return;
         var bone = BoneAt(pose, spine, hkaPose.PropagateOrNot.DontPropagate);
