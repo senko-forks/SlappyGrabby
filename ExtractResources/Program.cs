@@ -32,8 +32,9 @@ var prefixes = new (string Prefix, string Folder)[]
     ("GrabbySlappy.Ui.", "HeartUi"),
 };
 
-// (resources with a fixed LogicalName rather than a per-file one: exact name -> folder + file name)
-var exactNames = new (string Name, string Folder, string FileName)[]
+// (loose package files in latest.zip itself - not embedded resources: entry name -> folder + file name.
+// The .csproj copies these to the output directory next to the DLL.)
+var looseEntries = new (string Entry, string Folder, string FileName)[]
 {
     ("GrabbySlappy.RpProps.zip", "RpProps", "RpProps.zip"),
 };
@@ -44,22 +45,6 @@ var unhandled = new List<string>();
 foreach (var name in assembly.GetManifestResourceNames())
 {
     var handled = false;
-    foreach (var (exact, folder, exactFileName) in exactNames)
-    {
-        if (name != exact) continue;
-        var directory = Path.Combine(outputRoot, folder);
-        Directory.CreateDirectory(directory);
-        using var exactStream = assembly.GetManifestResourceStream(name)!;
-        using var exactOutput = File.Create(Path.Combine(directory, exactFileName));
-        exactStream.CopyTo(exactOutput);
-        counts[folder] = counts.GetValueOrDefault(folder) + 1;
-        if (!extracted.TryGetValue(folder, out var exactNamesSet))
-            extracted[folder] = exactNamesSet = new HashSet<string>(StringComparer.Ordinal);
-        exactNamesSet.Add(exactFileName);
-        handled = true;
-        break;
-    }
-    if (handled) continue;
     foreach (var (prefix, folder) in prefixes)
     {
         if (!name.StartsWith(prefix, StringComparison.Ordinal)) continue;
@@ -81,6 +66,22 @@ foreach (var name in assembly.GetManifestResourceNames())
     if (!handled) unhandled.Add(name);
 }
 
+var missingLoose = new List<string>();
+foreach (var (entryName, folder, fileName) in looseEntries)
+{
+    var loose = archive.Entries.FirstOrDefault(e => Path.GetFileName(e.FullName) == entryName);
+    if (loose == null) { missingLoose.Add(entryName); continue; }
+    var directory = Path.Combine(outputRoot, folder);
+    Directory.CreateDirectory(directory);
+    using var looseStream = loose.Open();
+    using var looseOutput = File.Create(Path.Combine(directory, fileName));
+    looseStream.CopyTo(looseOutput);
+    counts[folder] = counts.GetValueOrDefault(folder) + 1;
+    if (!extracted.TryGetValue(folder, out var looseNames))
+        extracted[folder] = looseNames = new HashSet<string>(StringComparer.Ordinal);
+    looseNames.Add(fileName);
+}
+
 foreach (var (folder, count) in counts)
     Console.WriteLine($"{folder}: {count} file(s)");
 
@@ -95,7 +96,12 @@ if (unhandled.Count > 0)
     foreach (var name in unhandled.Take(20)) Console.Error.WriteLine($"  {name}");
     if (unhandled.Count > 20) Console.Error.WriteLine($"  ... and {unhandled.Count - 20} more");
 }
-foreach (var folder in prefixes.Select(p => p.Folder).Concat(exactNames.Select(e => e.Folder)).Distinct())
+foreach (var entryName in missingLoose)
+{
+    problems++;
+    Console.Error.WriteLine($"WARNING: {entryName} is not in latest.zip - the {looseEntries.First(e => e.Entry == entryName).Folder} asset would be missing from the build");
+}
+foreach (var folder in prefixes.Select(p => p.Folder).Concat(looseEntries.Select(e => e.Folder)).Distinct())
 {
     var directory = Path.Combine(outputRoot, folder);
     if (!Directory.Exists(directory)) continue;
@@ -106,7 +112,7 @@ foreach (var folder in prefixes.Select(p => p.Folder).Concat(exactNames.Select(e
         if (names == null || !names.Contains(fileName))
         {
             problems++;
-            Console.Error.WriteLine($"WARNING: {folder}/{fileName} is not in the DLL (stale?) - delete it if upstream removed it");
+            Console.Error.WriteLine($"WARNING: {folder}/{fileName} is not in latest.zip (stale?) - delete it if upstream removed it");
         }
     }
 }
