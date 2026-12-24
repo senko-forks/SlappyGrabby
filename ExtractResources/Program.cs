@@ -50,15 +50,18 @@ foreach (var name in assembly.GetManifestResourceNames())
         if (!name.StartsWith(prefix, StringComparison.Ordinal)) continue;
 
         var fileName = name[prefix.Length..];
-        var directory = Path.Combine(outputRoot, folder);
+        // (two .csproj globs share the Ui prefix: PropUi\*.png is tracked upstream, HeartUi\*.png is the
+        // extracted rest - a Ui file already tracked under PropUi goes back there, or it would embed twice)
+        var targetFolder = folder == "HeartUi" && File.Exists(Path.Combine(outputRoot, "PropUi", fileName)) ? "PropUi" : folder;
+        var directory = Path.Combine(outputRoot, targetFolder);
         Directory.CreateDirectory(directory);
 
         using var stream = assembly.GetManifestResourceStream(name)!;
         using var output = File.Create(Path.Combine(directory, fileName));
         stream.CopyTo(output);
-        counts[folder] = counts.GetValueOrDefault(folder) + 1;
-        if (!extracted.TryGetValue(folder, out var names))
-            extracted[folder] = names = new HashSet<string>(StringComparer.Ordinal);
+        counts[targetFolder] = counts.GetValueOrDefault(targetFolder) + 1;
+        if (!extracted.TryGetValue(targetFolder, out var names))
+            extracted[targetFolder] = names = new HashSet<string>(StringComparer.Ordinal);
         names.Add(fileName);
         handled = true;
         break;
@@ -101,7 +104,7 @@ foreach (var entryName in missingLoose)
     problems++;
     Console.Error.WriteLine($"WARNING: {entryName} is not in latest.zip - the {looseEntries.First(e => e.Entry == entryName).Folder} asset would be missing from the build");
 }
-foreach (var folder in prefixes.Select(p => p.Folder).Concat(looseEntries.Select(e => e.Folder)).Distinct())
+foreach (var folder in prefixes.Select(p => p.Folder).Concat(looseEntries.Select(e => e.Folder)).Concat(["PropUi"]).Distinct())
 {
     var directory = Path.Combine(outputRoot, folder);
     if (!Directory.Exists(directory)) continue;
