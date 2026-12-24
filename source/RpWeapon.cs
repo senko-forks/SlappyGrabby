@@ -202,7 +202,7 @@ public sealed partial class Plugin {
     /// <summary>(Off the game's thread) a look's files, for a loose weapon - its material (none: the leash's own) written out.</summary>
     private Dictionary<string, string> LoosePaths(string look, byte[]? skin) {
         if(RpType(TypePart(look))) return RpPaths(look) ?? throw new InvalidOperationException($"no such prop: {look}");
-        var folder = Path.Combine(Interface.GetPluginConfigDirectory(), "leash", "loose");
+        var folder = Path.Combine(Plugin.ConfigDirectory, "leash", "loose");
         Directory.CreateDirectory(folder);
         if(!looseOldGone) {
             looseOldGone = true;

@@ -959,7 +959,7 @@ public sealed partial class Plugin {
     private System.Threading.Tasks.Task countsWriting = System.Threading.Tasks.Task.CompletedTask;
     private volatile bool countsFailed;
     private bool countsAhead;                   // (the settings have fewer than their file)
-    private static string StatsFile => System.IO.Path.Combine(Interface.GetPluginConfigDirectory(), "stats.json");
+    private static string StatsFile => System.IO.Path.Combine(Plugin.ConfigDirectory, "stats.json");
     private CountsFile.Kept CountsNow() {
         var counts = new Dictionary<string, int>(CountFields.Length);
         foreach(var f in CountFields) counts[f.Name] = (int)f.GetValue(mainConfig)!;

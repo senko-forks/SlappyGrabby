@@ -15,7 +15,7 @@ public sealed partial class Plugin {
     private Task codesWriting = Task.CompletedTask;
     private volatile bool codesFailed;
 
-    private static string KnownCodesFile => Path.Combine(Interface.GetPluginConfigDirectory(), "sync", "known_codes.json");
+    private static string KnownCodesFile => Path.Combine(Plugin.ConfigDirectory, "sync", "known_codes.json");
 
     /// <summary>(Loading, before anything's saved.) Those in the file and any still in the settings: together, in the file from now on.
     /// It can't be read or written: they stay in the settings, as they were, and the file's left alone.</summary>
