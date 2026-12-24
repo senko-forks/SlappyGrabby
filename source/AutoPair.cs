@@ -20,7 +20,7 @@ public sealed partial class Plugin {
         ("Lightless", "LightlessSync.GetHandledAddresses"),
         ("Snowcloak", "Snowcloak.GetHandledAddresses"),
         ("LoporritSync", "LoporritSync.GetHandledAddresses"),
-        ("PlayerSync", "MareSempiterne.GetHandledAddresses"),
+        ("PlayerSync", "MareSynchronos.GetHandledAddresses"),
         ("KittenSync", "KittenSync.GetHandledAddresses"),
     };
 
